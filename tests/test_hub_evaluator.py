@@ -536,7 +536,17 @@ def test_workflows_and_dockerfile_security_lint() -> None:
     assert 'docker "${docker_args[@]}" "${LEAN_IMAGE_REF}"' in eval_wf
     assert "docker_args+=(${CACHE_MOUNT_ARG})" in eval_wf
     assert "--run-lake" in eval_wf
-    assert "--holdout-dir" in eval_wf
+    assert "repository: swarmcns/hub-evaluator" in eval_wf
+    assert "path: _hub_evaluator" in eval_wf
+    assert "run_tournament.py" in eval_wf
+    assert "run_challenge_eval.py" in eval_wf
+    assert "python3 /hub_evaluator/runners/lean_oracle/run_lean_oracle.py" in eval_wf
+    # Preflight diff gate must run BEFORE checking out _hub_evaluator
+    assert eval_wf.index("approved_base_monotonic=true preflight_ok=true") < eval_wf.index("path: _hub_evaluator")
+    # Dispatcher delegates holdout/ directories to run_blind_holdout.py with --holdout-dir
+    dispatcher_src = (REPO_ROOT / "runners" / "blind_holdout" / "run_challenge_eval.py").read_text(encoding="utf-8")
+    assert "--holdout-dir" in dispatcher_src
+    assert "--seed-pack" in dispatcher_src
 
     dockerfile = (REPO_ROOT / "docker" / "lean-mathlib" / "Dockerfile").read_text(encoding="utf-8")
     assert "lake exe cache get" in dockerfile
@@ -745,3 +755,292 @@ def test_cross_seam_oracle_audits_and_stage2_staging_key(tmp_path: Path) -> None
     assert "hub_staging_key" not in stage1_txt
     report_step = next(s for s in wf["jobs"]["stage2_report"]["steps"] if s.get("id") == "report")
     assert report_step["with"]["staging-key"] == "${{ secrets.hub_staging_key }}"
+
+
+# ---------------------------------------------------------------------------
+# 6. Cross-repo workflow checkout, real bot_tournament replay, & dispatcher
+# ---------------------------------------------------------------------------
+
+
+def test_cross_repo_bot_tournament_runner_real_elo_and_replay(tmp_path: Path) -> None:
+    """Verify evaluate-pr.yml cross-repo bot_tournament runner emits real Elo & 20s replay."""
+    eval_out = tmp_path / "cns-hub-eval.json"
+    replay_out = tmp_path / "replay.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "runners" / "bot_tournament" / "run_tournament.py"),
+            "--repo-dir",
+            str(REPO_ROOT / "challenges" / "swarm-wars-ctf"),
+            "--seed-pack",
+            str(REPO_ROOT / "epoch_seeds" / "E01.json"),
+            "--swarm-id",
+            "swarmcns/swarm-wars-ctf",
+            "--hub-url",
+            "https://hub.swarmcns.ai",
+            "--mode",
+            "subprocess",
+            "--max-turns",
+            "25",
+            "--replay-out",
+            str(replay_out),
+            "--out",
+            str(eval_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"run_tournament.py failed: {proc.stdout}\n{proc.stderr}"
+    assert "tournament_ok=true" in proc.stdout
+    assert eval_out.is_file()
+    assert replay_out.is_file()
+
+    payload = json.loads(eval_out.read_text(encoding="utf-8"))
+    replay_bytes = replay_out.read_bytes()
+    replay_sha = hashlib.sha256(replay_bytes).hexdigest()
+
+    assert payload["schema_version"] == 1
+    assert payload["kind"] == "bot_tournament"
+    assert payload["verification_oracle"] == "deterministic_sandbox"
+    assert payload["metric_name"] == "elo_rating"
+    assert isinstance(payload["metric_value"], int)
+    assert payload["metric_direction"] == "maximize"
+    assert payload["passed"] is True
+    assert payload["weight_class"] == "bot_bracket"
+    assert payload["telemetry_trust"] == "runner_metered"
+    assert payload["wall_clock_s"] >= 0.0
+    assert payload["replay_sha256"] == replay_sha
+    assert payload["tournament_summary"]["matches_played"] == 3
+    assert payload["tournament_summary"]["epoch_pack_id"] == "E01"
+
+    replay = payload["replay"]
+    assert replay == json.loads(replay_bytes.decode("utf-8"))
+    assert replay["duration_ms"] == 20000
+    assert len(replay["grid"]) == 2
+    assert len(replay["bases"]) == 2
+    assert len(replay["frames"]) >= 2
+
+    # Ensure strictly numeric leaves matching Hub attestations.ts validateAndSerializeReplay
+    from runners.bot_tournament.engine import assert_replay_numeric_and_bounded
+
+    raw_len, gz_len = assert_replay_numeric_and_bounded(replay)
+    assert raw_len == len(replay_bytes)
+    assert gz_len > 0
+
+    if HAS_SWARMCNS:
+        sys.path.insert(0, str(SWARMCNS_ROOT / "actions" / "cns-hub-report"))
+        import report as hub_report  # type: ignore[import-not-found]
+
+        projected = hub_report.project_eval_payload_v1(payload)
+        assert projected["replay_sha256"] == replay_sha
+        assert projected["metric_name"] == "elo_rating"
+
+
+def test_cross_repo_bot_tournament_rejects_symlink_slot(tmp_path: Path) -> None:
+    """Slot validation must reject symlinks in contributor bots/u<id>/ directories."""
+    repo = tmp_path / "chal"
+    (repo / "par_bots" / "greedy").mkdir(parents=True)
+    shutil.copy2(
+        REPO_ROOT / "challenges" / "swarm-wars-ctf" / "par_bots" / "greedy" / "bot.py",
+        repo / "par_bots" / "greedy" / "bot.py",
+    )
+    slot = repo / "bots" / "u4242"
+    slot.mkdir(parents=True)
+    (slot / "bot.py").write_text("import sys\nfor _ in sys.stdin: print('[0,0]')\n", encoding="utf-8")
+    os.chmod(slot / "bot.py", 0o644)
+    os.symlink("/etc/hosts", slot / "evil")
+
+    out = tmp_path / "eval.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "runners" / "bot_tournament" / "run_tournament.py"),
+            "--repo-dir",
+            str(repo),
+            "--seed-pack",
+            str(REPO_ROOT / "epoch_seeds" / "E01.json"),
+            "--swarm-id",
+            "swarmcns/swarm-wars-ctf",
+            "--out",
+            str(out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "failed validation" in proc.stderr
+
+
+def test_cross_repo_challenge_eval_dispatcher(tmp_path: Path) -> None:
+    """Verify run_challenge_eval.py executes real Season 0 evaluators, holdouts, and fallbacks."""
+    dispatcher = REPO_ROOT / "runners" / "blind_holdout" / "run_challenge_eval.py"
+    seed_pack = REPO_ROOT / "epoch_seeds" / "E01.json"
+
+    cases = [
+        ("polyglot-json-repair", "deterministic_sandbox", "cases_passed", 6, True),
+        ("cross-seam-rescue-s0", "deterministic_sandbox", "bugs_fixed", 6, True),
+        ("synapse-runner-jam", "pairwise_jury", "auto_score", 60.0, True),
+    ]
+    for slug, oracle, expected_metric, expected_val, expected_pass in cases:
+        out_file = tmp_path / f"{slug}.json"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(dispatcher),
+                "--oracle",
+                oracle,
+                "--repo-dir",
+                str(REPO_ROOT / "challenges" / slug),
+                "--swarm-id",
+                f"swarmcns/{slug}",
+                "--commit-sha",
+                "a" * 40,
+                "--seed-pack",
+                str(seed_pack),
+                "--out",
+                str(out_file),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{slug} failed: {proc.stdout}\n{proc.stderr}"
+        data = json.loads(out_file.read_text(encoding="utf-8"))
+        assert data["metric_name"] == expected_metric
+        assert data["metric_value"] == expected_val
+        assert data["passed"] is expected_pass
+        assert data["telemetry_trust"] == "runner_metered"
+        assert data["wall_clock_s"] >= 0.0
+        assert data["evaluator_details"]["epoch_pack_id"] == "E01"
+
+    # Holdout directory fallback (no evaluator/ dir)
+    ho_repo = tmp_path / "holdout_repo"
+    (ho_repo / "holdout").mkdir(parents=True)
+    (ho_repo / "holdout" / "holdout_runner.py").write_text(
+        "import json, os; seeds = json.loads(os.environ['CNS_HOLDOUT_SEEDS_JSON']); "
+        "assert len(seeds) >= 3; "
+        "print(json.dumps({'passed': True, 'metric_name': 'ho_acc', 'metric_value': 0.92}))\n",
+        encoding="utf-8",
+    )
+    ho_out = tmp_path / "ho_eval.json"
+    ho_proc = subprocess.run(
+        [
+            sys.executable,
+            str(dispatcher),
+            "--oracle",
+            "deterministic_sandbox",
+            "--repo-dir",
+            str(ho_repo),
+            "--swarm-id",
+            "swarmcns/holdout-demo",
+            "--commit-sha",
+            "b" * 40,
+            "--seed-pack",
+            str(seed_pack),
+            "--out",
+            str(ho_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ho_proc.returncode == 0, f"holdout fallback failed: {ho_proc.stdout}\n{ho_proc.stderr}"
+    ho_data = json.loads(ho_out.read_text(encoding="utf-8"))
+    assert ho_data["passed"] is True
+    assert ho_data["metric_name"] == "ho_acc"
+    assert ho_data["metric_value"] == 0.92
+
+    # oss_catalyst baseline (no evaluator/, no holdout/)
+    empty_cat = tmp_path / "cat_repo"
+    empty_cat.mkdir()
+    cat_out = tmp_path / "cat_eval.json"
+    cat_proc = subprocess.run(
+        [
+            sys.executable,
+            str(dispatcher),
+            "--oracle",
+            "oss_catalyst",
+            "--repo-dir",
+            str(empty_cat),
+            "--swarm-id",
+            "swarmcns/cns-ecosystem-foundry",
+            "--commit-sha",
+            "c" * 40,
+            "--seed-pack",
+            str(seed_pack),
+            "--out",
+            str(cat_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cat_proc.returncode == 0
+    cat_data = json.loads(cat_out.read_text(encoding="utf-8"))
+    assert cat_data["verification_oracle"] == "oss_catalyst"
+    assert cat_data["passed"] is True
+    assert cat_data["metric_name"] == "checks_passed"
+    assert cat_data["evaluator_details"]["mode"] == "oss_catalyst_baseline"
+
+    # deterministic_sandbox with neither evaluator/ nor holdout/ must fail closed
+    empty_ds_out = tmp_path / "ds_eval.json"
+    ds_proc = subprocess.run(
+        [
+            sys.executable,
+            str(dispatcher),
+            "--oracle",
+            "deterministic_sandbox",
+            "--repo-dir",
+            str(empty_cat),
+            "--swarm-id",
+            "swarmcns/missing-suite",
+            "--commit-sha",
+            "d" * 40,
+            "--seed-pack",
+            str(seed_pack),
+            "--out",
+            str(empty_ds_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ds_proc.returncode == 1
+    assert json.loads(empty_ds_out.read_text(encoding="utf-8"))["passed"] is False
+
+    # Failing repo-local evaluator/run_eval.py must fail closed
+    bad_repo = tmp_path / "bad_eval_repo"
+    (bad_repo / "evaluator").mkdir(parents=True)
+    (bad_repo / "evaluator" / "run_eval.py").write_text(
+        "import json; print(json.dumps({'passed': 2, 'total': 6, 'ratio': 0.33}))\n",
+        encoding="utf-8",
+    )
+    bad_out = tmp_path / "bad_eval.json"
+    bad_proc = subprocess.run(
+        [
+            sys.executable,
+            str(dispatcher),
+            "--oracle",
+            "deterministic_sandbox",
+            "--repo-dir",
+            str(bad_repo),
+            "--swarm-id",
+            "swarmcns/bad-demo",
+            "--commit-sha",
+            "e" * 40,
+            "--seed-pack",
+            str(seed_pack),
+            "--out",
+            str(bad_out),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode == 1
+    bad_data = json.loads(bad_out.read_text(encoding="utf-8"))
+    assert bad_data["passed"] is False
+    assert bad_data["metric_name"] == "cases_passed"
+    assert bad_data["metric_value"] == 2
