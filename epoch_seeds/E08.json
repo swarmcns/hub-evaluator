@@ -3,7 +3,7 @@
   "epoch_pack_id": "E08",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "72f7395860f96af3619ebb76531ed26488dfb659cb6ca7eaa61cc18e18801b28",
+  "pack_digest_sha256": "55945b4259681e5c16d430de0c069a87d0f58ba0ac55c974a393f72dcdbb9bd5",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     728004238,
     2139033301
   ],
-  "swarm_slug": "swarmcns-arena/catalyst-mcp-security-scanner",
+  "swarm_slug": "swarmcns/catalyst-mcp-security-scanner",
   "title": "Season 0 Epoch E08 \u2014 catalyst-mcp-security-scanner"
 }

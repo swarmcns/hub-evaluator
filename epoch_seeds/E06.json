@@ -3,7 +3,7 @@
   "epoch_pack_id": "E06",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "a3cce92ae845911c93ac12c567d7b4a37888d2b3288e057b42a78c2a6e5b4adb",
+  "pack_digest_sha256": "c54f7fb236f6613e559d0c81c078736972412c70fe9d03b5198aacebc3c05c68",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     512339487,
     419740865
   ],
-  "swarm_slug": "swarmcns-arena/oss-hardening-commons",
+  "swarm_slug": "swarmcns/oss-hardening-commons",
   "title": "Season 0 Epoch E06 \u2014 oss-hardening-commons"
 }

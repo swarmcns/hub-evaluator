@@ -3,7 +3,7 @@
   "epoch_pack_id": "E05",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "6c9524deaeac5c418fda399a148863102c7eedfc5317dbd3de10725d40d7cdb7",
+  "pack_digest_sha256": "9ab861c5d4cc82c1503e4db53fed74af27bb8ec25744ebf89ddbd1c524692553",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     537827263,
     736539603
   ],
-  "swarm_slug": "swarmcns-arena/cns-ecosystem-foundry",
+  "swarm_slug": "swarmcns/cns-ecosystem-foundry",
   "title": "Season 0 Epoch E05 \u2014 cns-ecosystem-foundry"
 }

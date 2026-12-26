@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/oss-hardening-commons"
+slug: "swarmcns/oss-hardening-commons"
 title: "OSS Edge-Case & Fuzzing Hardening Commons"
 summary: "Property tests, path-traversal guards, and parser DoS fixes for Python/TS utilities across 20 disjoint Ready cards."
 mode: bug_hunt

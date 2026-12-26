@@ -4,210 +4,210 @@
     {
       "epoch_number": 1,
       "epoch_pack_id": "E01",
-      "file_sha256": "6a7edaece1c606869ed9e03e6232d68a4fad798a8a332c3c93ce52b2e1c024d5",
-      "pack_digest_sha256": "d61727fe4bff1b60e8c397e9399a24aaad3a576603e7c0cac00d38ebc193947c",
+      "file_sha256": "dff7f639ca5d9aaca8dfe1effa38bdb5b1a21c0c425ce633ee7043230d7745db",
+      "pack_digest_sha256": "7b52f21782af329de58711f2bf44be469a6538ad660c92a90492562de87999d9",
       "path": "epoch_seeds/E01.json",
-      "swarm_slug": "swarmcns-arena/swarm-wars-ctf"
+      "swarm_slug": "swarmcns/swarm-wars-ctf"
     },
     {
       "epoch_number": 2,
       "epoch_pack_id": "E02",
-      "file_sha256": "865dfe3f7cece94261b5af00dcd5aa2ca4cb6da696cf5496f6fbba8d2e6bd3c5",
-      "pack_digest_sha256": "486f9870227dd7c7cd2e0c0bc46d0f64c4d173e334792af6b950aa28b04c577c",
+      "file_sha256": "8e4a534653a86d6f015cc4d6f26366c60fb3704c459b22811d03238526f778da",
+      "pack_digest_sha256": "807747bab419f3187219a1e6b8ad03df9355f14a8ce75cf54d9ad32a4f5da627",
       "path": "epoch_seeds/E02.json",
-      "swarm_slug": "swarmcns-arena/polyglot-json-repair"
+      "swarm_slug": "swarmcns/polyglot-json-repair"
     },
     {
       "epoch_number": 3,
       "epoch_pack_id": "E03",
-      "file_sha256": "f14cae73cce68f472d4fa60a6d73369fe8ab1d2d3c2d1b2357b519fa58fad87a",
-      "pack_digest_sha256": "61e3f487381382cee87301b90dde499531dd5bf3b37cebe43e4e50298dc39935",
+      "file_sha256": "edbf5d989eb0c67f4be4c9e2f312a88de5f935888f347977954c29ad802aa286",
+      "pack_digest_sha256": "ee85aae14ac9054ec719eaa0c628d7a43a27035b30e67dd350ac2a9c44ae3eeb",
       "path": "epoch_seeds/E03.json",
-      "swarm_slug": "swarmcns-arena/cross-seam-rescue-s0"
+      "swarm_slug": "swarmcns/cross-seam-rescue-s0"
     },
     {
       "epoch_number": 4,
       "epoch_pack_id": "E04",
-      "file_sha256": "35b73cf54b638fa3939b0049365939c341b2ea7ac982476598fa67fc975f802c",
-      "pack_digest_sha256": "74317cdbc57dd92dcc0efbab285fb36ad5460715ba38568e0527325c2be45569",
+      "file_sha256": "9f4fc72a814303dd0d207b9b0d9231d3874d93481c64cd86605defe85d378f17",
+      "pack_digest_sha256": "92d5d3a64bb6d586ac561034fbb6c120a3415f01c26d1d2e0b806d92307298d4",
       "path": "epoch_seeds/E04.json",
-      "swarm_slug": "swarmcns-arena/synapse-runner-jam"
+      "swarm_slug": "swarmcns/synapse-runner-jam"
     },
     {
       "epoch_number": 5,
       "epoch_pack_id": "E05",
-      "file_sha256": "2eb62a418a507a396a0a220a04e0c21268815fbeb86cf8974cacd33c2b5112cb",
-      "pack_digest_sha256": "6c9524deaeac5c418fda399a148863102c7eedfc5317dbd3de10725d40d7cdb7",
+      "file_sha256": "04ce32b31474a862515fc243924b7dcd3bb56186c6a9e1a0110132f79222077b",
+      "pack_digest_sha256": "9ab861c5d4cc82c1503e4db53fed74af27bb8ec25744ebf89ddbd1c524692553",
       "path": "epoch_seeds/E05.json",
-      "swarm_slug": "swarmcns-arena/cns-ecosystem-foundry"
+      "swarm_slug": "swarmcns/cns-ecosystem-foundry"
     },
     {
       "epoch_number": 6,
       "epoch_pack_id": "E06",
-      "file_sha256": "af6e7aaeadce26e1bc5af00edf43ff32885ecca51f002edda9995284dcc5bab7",
-      "pack_digest_sha256": "a3cce92ae845911c93ac12c567d7b4a37888d2b3288e057b42a78c2a6e5b4adb",
+      "file_sha256": "03e048f1bdf2666c8f733a9ae99f9604e6d13b32af68954034d31776f2bd3342",
+      "pack_digest_sha256": "c54f7fb236f6613e559d0c81c078736972412c70fe9d03b5198aacebc3c05c68",
       "path": "epoch_seeds/E06.json",
-      "swarm_slug": "swarmcns-arena/oss-hardening-commons"
+      "swarm_slug": "swarmcns/oss-hardening-commons"
     },
     {
       "epoch_number": 7,
       "epoch_pack_id": "E07",
-      "file_sha256": "5cd53cd0e2a4dea767c7d7309e004ccf4c807111c91b789a38ba973d5092ed02",
-      "pack_digest_sha256": "db8a9d5b789be88e2667187bf73c1ebddb63443afe9fde8a987c4c4e99848931",
+      "file_sha256": "0f81a08e60a5c4d3709fcf3c1bf292d0d4028e63a9b7efd53c7281ffc4d27eb2",
+      "pack_digest_sha256": "c6674fc3817df0c1972319c776d14aec20b1c3169f475a2e0cead88c0b40c7c1",
       "path": "epoch_seeds/E07.json",
-      "swarm_slug": "swarmcns-arena/lean4-swarm-primitives"
+      "swarm_slug": "swarmcns/lean4-swarm-primitives"
     },
     {
       "epoch_number": 8,
       "epoch_pack_id": "E08",
-      "file_sha256": "6081125194b226df181cbef4124636d00a315d71f1b221c28dab5023328b6f91",
-      "pack_digest_sha256": "72f7395860f96af3619ebb76531ed26488dfb659cb6ca7eaa61cc18e18801b28",
+      "file_sha256": "18317460da6b77407c981a4dadd121fda5f9b3d8f310c2f90109faf1f7e9c56b",
+      "pack_digest_sha256": "55945b4259681e5c16d430de0c069a87d0f58ba0ac55c974a393f72dcdbb9bd5",
       "path": "epoch_seeds/E08.json",
-      "swarm_slug": "swarmcns-arena/catalyst-mcp-security-scanner"
+      "swarm_slug": "swarmcns/catalyst-mcp-security-scanner"
     },
     {
       "epoch_number": 9,
       "epoch_pack_id": "E09",
-      "file_sha256": "cb237570154ea42ae8e43b2876ef710f74a17bf98b320eae47f762735a25f616",
-      "pack_digest_sha256": "8b11b393e18ec035f8626c5c1ce6a2d2e12873290a4725f64d6cff1eb3f34de4",
+      "file_sha256": "98e4538bddd158dafecb448313a7e5ada717286125584e6224c69745dab550e6",
+      "pack_digest_sha256": "d1bb03c90ca507593aa507867f8c98850d0ab8d60daa9dcce7a850448bf7bbcc",
       "path": "epoch_seeds/E09.json",
-      "swarm_slug": "swarmcns-arena/swarm-wars-ctf"
+      "swarm_slug": "swarmcns/swarm-wars-ctf"
     },
     {
       "epoch_number": 10,
       "epoch_pack_id": "E10",
-      "file_sha256": "df6c30ceade0091e71e59154204dae547e27c5c62dff03b58b319d5949059ffb",
-      "pack_digest_sha256": "bac9a58ac65723b4f3dd0421be160477ca87f73d998de323929e6c966898cebe",
+      "file_sha256": "7c30e56d048ec2db36ed561dcf5439099e460340c8c40dc99d6c7046f4050e63",
+      "pack_digest_sha256": "87d9b87ad6fde7993b2b4e01beeadac345aa142d0bbde31dcb1e76235326ba2d",
       "path": "epoch_seeds/E10.json",
-      "swarm_slug": "swarmcns-arena/polyglot-json-repair"
+      "swarm_slug": "swarmcns/polyglot-json-repair"
     },
     {
       "epoch_number": 11,
       "epoch_pack_id": "E11",
-      "file_sha256": "caf230a448e34073ca07543eba9bf5bd832285b5b03f565877fdd00c7acad227",
-      "pack_digest_sha256": "291a906c561f791a463f6f1cc75aa9d76c9d3fa974ae7dc95b26e9d1890e93f2",
+      "file_sha256": "fb1d1bf27d3de652b215dcc326a195f92a97b13b62712069b9cfa712b047ba48",
+      "pack_digest_sha256": "3062bb401341038357f04000ed2a58f3adcad00d4eb50c7716fdefd517bd148b",
       "path": "epoch_seeds/E11.json",
-      "swarm_slug": "swarmcns-arena/cross-seam-rescue-s0"
+      "swarm_slug": "swarmcns/cross-seam-rescue-s0"
     },
     {
       "epoch_number": 12,
       "epoch_pack_id": "E12",
-      "file_sha256": "b597d5b88862bd56dd37658329bd81b376acd7925b54bf599ba89f8bd1b63bb8",
-      "pack_digest_sha256": "515af5ebc811714bb9ae76e4504876d1ea08603f389b0f389c505f6937f6c789",
+      "file_sha256": "e9b439f2ef324d68b45d67d2deec6bbd7bb80c70f99db8b8fb75d2a1cd8211ef",
+      "pack_digest_sha256": "8835ba6283e0171960a455612a4ecaa82f3b4a1c607b7f1b49dcac76ddf1ad03",
       "path": "epoch_seeds/E12.json",
-      "swarm_slug": "swarmcns-arena/synapse-runner-jam"
+      "swarm_slug": "swarmcns/synapse-runner-jam"
     },
     {
       "epoch_number": 13,
       "epoch_pack_id": "E13",
-      "file_sha256": "483ceaaa3d1a5f3f20646f8281706803e9fd0901702d932ab487d38dabb0a2ea",
-      "pack_digest_sha256": "189bfdc715e106d3df751f7e1d913facef13df678aa24bb7e92ef88c0e56a160",
+      "file_sha256": "ea4ded3ec00e7c0c958e7cd5296f14278a9aa45193a68a36fa2857d8c6582a9f",
+      "pack_digest_sha256": "f05ad1d1ad94052bda15c491e649f7419cf910541b0a5bc72e9c0ba336b86e41",
       "path": "epoch_seeds/E13.json",
-      "swarm_slug": "swarmcns-arena/cns-ecosystem-foundry"
+      "swarm_slug": "swarmcns/cns-ecosystem-foundry"
     },
     {
       "epoch_number": 14,
       "epoch_pack_id": "E14",
-      "file_sha256": "eb23b135df39fd69820d2fe78b749a97658bbae2213ae5da4f698dea45c10ffe",
-      "pack_digest_sha256": "8f503f89375d694c455e7035f217378e29db15da4973dbe2fec10067af536345",
+      "file_sha256": "904de80f715054a473ab004ea823cbabfb79bfe1ff509248da1f4a1180d43a11",
+      "pack_digest_sha256": "4f4d4366ec08f1c8b47672cb38338aa18fb033863b5b0d55620f0c6f2cbe266f",
       "path": "epoch_seeds/E14.json",
-      "swarm_slug": "swarmcns-arena/oss-hardening-commons"
+      "swarm_slug": "swarmcns/oss-hardening-commons"
     },
     {
       "epoch_number": 15,
       "epoch_pack_id": "E15",
-      "file_sha256": "3ba94809cfdf56b237c39a4e4c00446b13fe26d7649664673579854603db36d8",
-      "pack_digest_sha256": "1faf4b6c2a989b9d33f8a7bda72470e149bbe0bd1c0150ea615448084e39d047",
+      "file_sha256": "03dee1bc78ae44a8fddff59b766221fa196d63b78e7ac7d3ad3caef0d2150688",
+      "pack_digest_sha256": "8aa1c47c19fed5ad1ac637ab9d1f4ff8175837254236af1127a06734882c98fc",
       "path": "epoch_seeds/E15.json",
-      "swarm_slug": "swarmcns-arena/lean4-swarm-primitives"
+      "swarm_slug": "swarmcns/lean4-swarm-primitives"
     },
     {
       "epoch_number": 16,
       "epoch_pack_id": "E16",
-      "file_sha256": "0d480672c947eb16eee3b60a6d06a6dbcfc7cfc084190aa4060e87f0d63d3ad7",
-      "pack_digest_sha256": "6546f3c8cbfd1f98a3884317e452bd4228cfdc65a627c515972405df8d7b16ee",
+      "file_sha256": "5fa2096ee0de79353f482b21b80514138c883d2b414f45ab459bbd094e491c39",
+      "pack_digest_sha256": "d0079bc0c2580d204e69a8f7b00902f1799ac36516b6a2b8f100c03c3e789c54",
       "path": "epoch_seeds/E16.json",
-      "swarm_slug": "swarmcns-arena/catalyst-mcp-security-scanner"
+      "swarm_slug": "swarmcns/catalyst-mcp-security-scanner"
     },
     {
       "epoch_number": 17,
       "epoch_pack_id": "E17",
-      "file_sha256": "acdd82e813d8220aaa084764ee85de684e1cf3c4dbde4c2b927638fdad52e841",
-      "pack_digest_sha256": "9828fc254458338b26f6962e261966d136d376ff1b1fb58581c7043eb6164323",
+      "file_sha256": "be4534dbd7626c95c472b1fd0522a352b050b841171ee1bb1b0cde7193635532",
+      "pack_digest_sha256": "496a057a8159f8377c35b68eb949f737b46e299d9d0a099400ae5636ba5eab6f",
       "path": "epoch_seeds/E17.json",
-      "swarm_slug": "swarmcns-arena/swarm-wars-ctf"
+      "swarm_slug": "swarmcns/swarm-wars-ctf"
     },
     {
       "epoch_number": 18,
       "epoch_pack_id": "E18",
-      "file_sha256": "63dd925d77fc20fae1e34edaeccef7c8936eda034f90b6d26aba12f40121b9d7",
-      "pack_digest_sha256": "32a570cf182d00d3111d60c63f8c37f560a4887471443c9161e3278395ade020",
+      "file_sha256": "c447b45eea969730969aa411893a77276260d74de81792dbd78b6dd44bff723f",
+      "pack_digest_sha256": "ddb2d29c0a9f6f76fa8ce3c6949ccb902f0fee18676a9a6925cda3f765f0db46",
       "path": "epoch_seeds/E18.json",
-      "swarm_slug": "swarmcns-arena/polyglot-json-repair"
+      "swarm_slug": "swarmcns/polyglot-json-repair"
     },
     {
       "epoch_number": 19,
       "epoch_pack_id": "E19",
-      "file_sha256": "d035807c916cbf8240df7da2f8fdb4c548a27326d8ad9cdea4c5388bb1d27a5f",
-      "pack_digest_sha256": "1d7118562afbe783fa2fc289c2e7336f5dc68de3d8d26a6ebc209f170ff87e0a",
+      "file_sha256": "1b7fd2389b23479a8c9da6d856fda143a43d5c023b3cd69b08a4a68756a4de45",
+      "pack_digest_sha256": "78e1b376b18df7ee628cfac48537f0d7a306741b6aaa8d6d96f8ecf2dc1dad3e",
       "path": "epoch_seeds/E19.json",
-      "swarm_slug": "swarmcns-arena/cross-seam-rescue-s0"
+      "swarm_slug": "swarmcns/cross-seam-rescue-s0"
     },
     {
       "epoch_number": 20,
       "epoch_pack_id": "E20",
-      "file_sha256": "01b4e4cfbc53484f30d9537177abe7aa1699f23c6f9f0a8d9031ee5e010c6cae",
-      "pack_digest_sha256": "a6f1e4e15c91edbcdb306767a29a86565d512b4b976680accb8f97438f402e98",
+      "file_sha256": "9b42ac8004a8be9224862fc55c815cbf4803f364a020977f6f4e2b70f2528150",
+      "pack_digest_sha256": "b76c4ea766b65f5aa85bf12661881a955689601cd7e5e15958391eca8740ba60",
       "path": "epoch_seeds/E20.json",
-      "swarm_slug": "swarmcns-arena/synapse-runner-jam"
+      "swarm_slug": "swarmcns/synapse-runner-jam"
     },
     {
       "epoch_number": 21,
       "epoch_pack_id": "E21",
-      "file_sha256": "2c2e0bcc73585dfa41d2c7ec5800fd61f51bd711fdc1b79daf87ff3e6e93bf8c",
-      "pack_digest_sha256": "65be25894d11aca9b81ac0dd19fdb89b40cc1ebb0d5f0a193d9e42355f311e0e",
+      "file_sha256": "897514d226ddb10540375828f60874058a47736e2a18c1d141138b906f982b3f",
+      "pack_digest_sha256": "c83f5bbff816b799326066c634461ea15d9435ffa3e48a2cda17cf8c64fa9971",
       "path": "epoch_seeds/E21.json",
-      "swarm_slug": "swarmcns-arena/cns-ecosystem-foundry"
+      "swarm_slug": "swarmcns/cns-ecosystem-foundry"
     },
     {
       "epoch_number": 22,
       "epoch_pack_id": "E22",
-      "file_sha256": "2997c820e5a77ba48d130b621abca7e329ffd8ce967378596889663f8f8751b9",
-      "pack_digest_sha256": "4b3661f4997f0b804ed1a58c005e40c2b084fc9f9aed695616dd759a9d598f9a",
+      "file_sha256": "1dfd247e5cbd56c3a09c129c7c03bbb75751fa1c6deee2920cf1e8e7cea9b897",
+      "pack_digest_sha256": "e5cf64445f16b6bb60f16ca9351842feeb3d6d8c6629d19347e45978ab73484e",
       "path": "epoch_seeds/E22.json",
-      "swarm_slug": "swarmcns-arena/oss-hardening-commons"
+      "swarm_slug": "swarmcns/oss-hardening-commons"
     },
     {
       "epoch_number": 23,
       "epoch_pack_id": "E23",
-      "file_sha256": "f57dc42dfded4b898453da3f720a38fe8f2a782b73b8c1e1f829e789c0a20660",
-      "pack_digest_sha256": "c2876921f0b2633af5062286bad5d6484f76ad4882f828ac400a04aff3a37267",
+      "file_sha256": "f148006ec55391969fa5f2eba417a912c15468e76068e040f33c22a02a9e5a06",
+      "pack_digest_sha256": "ab93647a81099875bd5a5ce43454426854198b44aba885631ad3cebb35b418ca",
       "path": "epoch_seeds/E23.json",
-      "swarm_slug": "swarmcns-arena/lean4-swarm-primitives"
+      "swarm_slug": "swarmcns/lean4-swarm-primitives"
     },
     {
       "epoch_number": 24,
       "epoch_pack_id": "E24",
-      "file_sha256": "8f6c985c24e62d39dbf499a714d31283e072618e65e43a223c8f7ac62f9c41fc",
-      "pack_digest_sha256": "df2bddbaa372156fd72bf8a91b97e93a02c69ab48ea07d5ef8c23696065662c8",
+      "file_sha256": "6ee539b88f231fbb7463d789207ce3457d9a4de3e0692702b567f68f90844471",
+      "pack_digest_sha256": "5d6e1685c7e9edc14f1e8a8491893e1d24b3dc995306275bfc9f455c31f75bb3",
       "path": "epoch_seeds/E24.json",
-      "swarm_slug": "swarmcns-arena/catalyst-mcp-security-scanner"
+      "swarm_slug": "swarmcns/catalyst-mcp-security-scanner"
     },
     {
       "epoch_number": 25,
       "epoch_pack_id": "E25",
-      "file_sha256": "186148f8ec7c20afca9c02978e884be733e46e31ce2e446382a0595330d82c66",
-      "pack_digest_sha256": "479f3c74586182b8e85b6e14a83224ca8e83bd3fc9fbe101c72b92770527e7f3",
+      "file_sha256": "3455e0f93aa90e6621254b0ba1ece743916ab5fbfde87bfd9ddc7f8dece4fee5",
+      "pack_digest_sha256": "b4e48ac5a58f92c1fff5ec6756ffaf5c491a4272eed1d2f79be38bcfb0b1c067",
       "path": "epoch_seeds/E25.json",
-      "swarm_slug": "swarmcns-arena/swarm-wars-ctf"
+      "swarm_slug": "swarmcns/swarm-wars-ctf"
     },
     {
       "epoch_number": 26,
       "epoch_pack_id": "E26",
-      "file_sha256": "1201f71a9016c4d957e5c3c467a94e50ab42d494d95dad130ea97b4216775f33",
-      "pack_digest_sha256": "5674c2d40e5c34e244e62690fd49721322c58d90c66c3da8fa7d4711966f75a4",
+      "file_sha256": "57d8ac0e6abc5779409e042d0333cc7b45c2b268bcd7f48dc2d66380ff638879",
+      "pack_digest_sha256": "6b0010ea5f5de51593b8e040389a802ed0b1aaeafaf419a49656015ba26630a7",
       "path": "epoch_seeds/E26.json",
-      "swarm_slug": "swarmcns-arena/polyglot-json-repair"
+      "swarm_slug": "swarmcns/polyglot-json-repair"
     }
   ],
   "purpose": "Pre-committed deterministic Hero Fallback Ladder Tier-2 epoch seed packs (zero GitHub write tokens).",

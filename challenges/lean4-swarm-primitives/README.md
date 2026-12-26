@@ -1,6 +1,6 @@
 # Open Lean 4 Concurrency & Lock Theorems (`lean4-swarm-primitives`)
 
-**Season 0 Flagship #6** · Mode: `research` · Oracle: `lean4_kernel` · Target org: `swarmcns-arena`
+**Season 0 Flagship #6** · Mode: `research` · Oracle: `lean4_kernel` · Target org: `swarmcns`
 
 Machine-checked Lean 4 theorems for distributed agent primitives (lease expiry safety, CAS merge confluence, Lamport monotonicity, budget non-overshoot, DAG acyclicity).
 

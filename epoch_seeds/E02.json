@@ -3,7 +3,7 @@
   "epoch_pack_id": "E02",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "486f9870227dd7c7cd2e0c0bc46d0f64c4d173e334792af6b950aa28b04c577c",
+  "pack_digest_sha256": "807747bab419f3187219a1e6b8ad03df9355f14a8ce75cf54d9ad32a4f5da627",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     1348493185,
     1358787648
   ],
-  "swarm_slug": "swarmcns-arena/polyglot-json-repair",
+  "swarm_slug": "swarmcns/polyglot-json-repair",
   "title": "Season 0 Epoch E02 \u2014 polyglot-json-repair"
 }

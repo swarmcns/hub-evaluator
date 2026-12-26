@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/cns-ecosystem-foundry"
+slug: "swarmcns/cns-ecosystem-foundry"
 title: "SwarmCNS Universal Adapters & Blueprints"
 summary: "Community Thin-Repo blueprints, CI adapters, and editor hooks organized into 25 strictly disjoint Ready cards."
 mode: open_build

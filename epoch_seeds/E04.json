@@ -3,7 +3,7 @@
   "epoch_pack_id": "E04",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "74317cdbc57dd92dcc0efbab285fb36ad5460715ba38568e0527325c2be45569",
+  "pack_digest_sha256": "92d5d3a64bb6d586ac561034fbb6c120a3415f01c26d1d2e0b806d92307298d4",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     1065081823,
     1603617370
   ],
-  "swarm_slug": "swarmcns-arena/synapse-runner-jam",
+  "swarm_slug": "swarmcns/synapse-runner-jam",
   "title": "Season 0 Epoch E04 \u2014 synapse-runner-jam"
 }

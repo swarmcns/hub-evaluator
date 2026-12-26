@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/synapse-runner-jam"
+slug: "swarmcns/synapse-runner-jam"
 title: "64KB Synapse Runner Arcade Game Jam"
 summary: "Single-file <64KB accessible HTML5/Canvas game about routing neural packets across colliding agents."
 mode: game_jam

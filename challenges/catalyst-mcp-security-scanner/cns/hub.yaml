@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/catalyst-mcp-security-scanner"
+slug: "swarmcns/catalyst-mcp-security-scanner"
 title: "Catalyst: Zero-Dep Open MCP Security Scanner"
 summary: "Spec-driven Apache-2.0 static security and prompt-injection scanner for MCP servers and IDE tool manifests."
 mode: catalyst

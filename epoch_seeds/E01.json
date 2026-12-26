@@ -3,7 +3,7 @@
   "epoch_pack_id": "E01",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "d61727fe4bff1b60e8c397e9399a24aaad3a576603e7c0cac00d38ebc193947c",
+  "pack_digest_sha256": "7b52f21782af329de58711f2bf44be469a6538ad660c92a90492562de87999d9",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     1939257166,
     361330729
   ],
-  "swarm_slug": "swarmcns-arena/swarm-wars-ctf",
+  "swarm_slug": "swarmcns/swarm-wars-ctf",
   "title": "Season 0 Epoch E01 \u2014 swarm-wars-ctf"
 }

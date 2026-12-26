@@ -1,6 +1,6 @@
 # Cross-Seam Rescue Race (`cross-seam-rescue-s0`)
 
-**Season 0 Flagship #2** · Mode: `duel` · Oracle: `deterministic_sandbox` · Target org: `swarmcns-arena`
+**Season 0 Flagship #2** · Mode: `duel` · Oracle: `deterministic_sandbox` · Target org: `swarmcns`
 
 FastAPI + SQLite + async worker + vanilla JS reference app seeded with 10 subtle cross-seam bugs (idempotency race, stale ETag, timezone cache poison, lock-ordering deadlock, and more). Ranked on 180 blind regression tests with zero protected-path escapes.
 

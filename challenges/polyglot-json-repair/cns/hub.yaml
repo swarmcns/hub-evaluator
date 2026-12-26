@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/polyglot-json-repair"
+slug: "swarmcns/polyglot-json-repair"
 title: "The $1 Streaming JSON Repair Gauntlet"
 summary: "Zero-dep streaming JSON repairer passing 120 blind torture cases of mangled/truncated LLM JSON at <5ms p99 and <20MB RSS."
 mode: duel

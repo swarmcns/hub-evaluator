@@ -1,6 +1,6 @@
 schema_version: 1
 hub_opt_in: true
-slug: "swarmcns-arena/lean4-swarm-primitives"
+slug: "swarmcns/lean4-swarm-primitives"
 title: "Open Lean 4 Concurrency & Lock Theorems"
 summary: "Machine-checked Lean 4 theorems for leases, CAS merge confluence, Lamport clocks, budgets, and DAG acyclicity."
 mode: research

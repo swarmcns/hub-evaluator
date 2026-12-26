@@ -3,7 +3,7 @@
   "epoch_pack_id": "E07",
   "fallback_tier": 2,
   "immutable": true,
-  "pack_digest_sha256": "db8a9d5b789be88e2667187bf73c1ebddb63443afe9fde8a987c4c4e99848931",
+  "pack_digest_sha256": "c6674fc3817df0c1972319c776d14aec20b1c3169f475a2e0cead88c0b40c7c1",
   "schema_version": 1,
   "season": "season-0",
   "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
@@ -17,6 +17,6 @@
     661184134,
     1351528297
   ],
-  "swarm_slug": "swarmcns-arena/lean4-swarm-primitives",
+  "swarm_slug": "swarmcns/lean4-swarm-primitives",
   "title": "Season 0 Epoch E07 \u2014 lean4-swarm-primitives"
 }
