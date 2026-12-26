@@ -38,7 +38,9 @@ WORKDIR /opt/lean-cache/mathlib-ws
 RUN printf '%s\n' "${LEAN_TOOLCHAIN}" > lean-toolchain \
     && printf 'name = "hub_mathlib_cache"\ndefaultTargets = []\n\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4.git"\nrev = "%s"\n' "${MATHLIB_REV}" > lakefile.toml \
     && lake update mathlib \
-    && lake exe cache get
+    && lake exe cache get \
+    && find /opt/lean-cache/mathlib-ws/.lake/packages -name ".git" -type d -prune -exec rm -rf {} + \
+    && rm -rf /opt/lean-cache/mathlib-ws/.lake/build/ir
 
 # Build lean4checker at pinned revision and install into /opt/lean-cache/bin
 RUN git clone --depth 1 --branch "${LEAN4CHECKER_REV}" https://github.com/leanprover/lean4checker.git /tmp/lean4checker \
@@ -47,23 +49,27 @@ RUN git clone --depth 1 --branch "${LEAN4CHECKER_REV}" https://github.com/leanpr
     && cp .lake/build/bin/lean4checker /opt/lean-cache/bin/lean4checker \
     && rm -rf /tmp/lean4checker
 
-# Seal /opt/lean-cache read-only (0444 for regular files, 0555 for directories, 0555 for binaries)
+# Seal /opt/lean-cache read-only ONCE in builder (avoid duplicating layer in final stage)
 RUN find /opt/lean-cache -type f -exec chmod 0444 {} + \
     && find /opt/lean-cache -type d -exec chmod 0555 {} + \
-    && chmod 0555 /opt/lean-cache/bin/lean4checker /opt/lean-cache/elan/bin/*
+    && chmod 0555 /opt/lean-cache/bin/lean4checker /opt/lean-cache/elan/bin/* \
+    && find /opt/lean-cache/elan/toolchains -path "*/bin/*" -type f -exec chmod 0555 {} +
 
 FROM debian:bookworm-slim
 
-ENV ELAN_HOME=/opt/lean-cache/elan \
+ENV DEBIAN_FRONTEND=noninteractive \
+    ELAN_HOME=/opt/lean-cache/elan \
     LAKE_HOME=/opt/lean-cache/lake \
     PATH="/opt/lean-cache/bin:/opt/lean-cache/elan/bin:${PATH}" \
     HOME=/tmp
 
-COPY --from=builder --chown=root:root /opt/lean-cache /opt/lean-cache
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      python3 \
+      libgmp10 \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN find /opt/lean-cache -type f -exec chmod 0444 {} + \
-    && find /opt/lean-cache -type d -exec chmod 0555 {} + \
-    && chmod 0555 /opt/lean-cache/bin/lean4checker /opt/lean-cache/elan/bin/*
+COPY --from=builder --chown=root:root /opt/lean-cache /opt/lean-cache
 
 LABEL org.opencontainers.image.title="SwarmCNS Hub Lean 4 Evaluator" \
       org.opencontainers.image.description="Pre-baked Lean 4 toolchain, read-only Mathlib .olean cache, and lean4checker" \
