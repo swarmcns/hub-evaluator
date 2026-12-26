@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # SHA-pinned reusable SwarmCNS Hub evaluator workflow.
-# Architecture:
-#   - Stage 1 (zero secrets, --network=none, github-hosted runner lock, <=10m):
-#     preflight protected-path / file-mode / approved_base_monotonic checks,
-#     isolated oracle execution with read-only (:ro) Mathlib cache mount or
-#     digest-pinned GHCR image (NEVER rebuilds Mathlib from source on PR runs).
-#   - Stage 2 (trusted workflow_run handoff pattern to actions/cns-hub-report):
-#     mints Sigstore build provenance via actions/attest-build-provenance and
-#     posts OIDC-verified cns-hub-eval.json to configurable hub_url.
+# Architecture (strict 2-stage workflow split):
+#   - Stage 1 (`stage: stage1`, default — invoked from `pull_request`):
+#     zero secrets, --network=none, github-hosted runner lock, <=10m.
+#     Runs preflight protected-path / file-mode / approved_base_monotonic checks
+#     and isolated oracle execution (digest-pinned GHCR Mathlib container with
+#     read-only `:ro` cache mount and `--run-lake`, or blind holdout runner).
+#   - Stage 2 (`stage: stage2` — invoked from a separate `workflow_run` job
+#     with `triggering_run_id: ${{ github.event.workflow_run.id }}`):
+#     downloads the Stage 1 artifact from `run-id: inputs.triggering_run_id`,
+#     mints Sigstore build provenance via actions/attest-build-provenance, and
+#     posts OIDC-verified cns-hub-eval.json via actions/cns-hub-report.
+#   - `stage: full` runs Stage 1 + Stage 2 in one run ONLY for local/dry-run
+#     smoke checks (live Hub attestations require distinct Stage 1/Stage 2 run IDs).
 #   - Uses workflow_call + pull_request/workflow_run isolation only.
 
 name: SwarmCNS Hub Reusable Evaluator
@@ -69,9 +74,14 @@ on:
         default: "E01"
         type: string
       stage:
-        description: "Execution stage: stage1 | stage2 | full"
+        description: "Execution stage: stage1 (pull_request default) | stage2 (workflow_run caller) | full (smoke/dry-run only)"
         required: false
-        default: "full"
+        default: "stage1"
+        type: string
+      triggering_run_id:
+        description: "Stage 1 workflow_run.id for actions/download-artifact run-id when stage == 'stage2'"
+        required: false
+        default: ""
         type: string
       dry_run:
         description: "Validate and emit attestation without network POST or merge"
@@ -185,22 +195,52 @@ jobs:
         if: inputs.oracle == 'lean4_kernel'
         run: |
           set -euo pipefail
-          if [ -n "${LEAN_IMAGE_REF}" ]; then
-            if ! printf '%s' "${LEAN_IMAGE_REF}" | grep -Eq '^ghcr\.io/swarmcns/hub-eval-lean@sha256:[0-9a-f]{64}$'; then
-              echo "ERROR: lean_image_ref must be digest-pinned ghcr.io/swarmcns/hub-eval-lean@sha256:..." >&2
-              exit 1
-            fi
+          if [ -z "${LEAN_IMAGE_REF}" ]; then
+            echo "ERROR: lean4_kernel requires digest-pinned lean_image_ref (ghcr.io/swarmcns/hub-eval-lean@sha256:...)." >&2
+            exit 1
+          fi
+          if ! printf '%s' "${LEAN_IMAGE_REF}" | grep -Eq '^ghcr\.io/swarmcns/hub-eval-lean@sha256:[0-9a-f]{64}$'; then
+            echo "ERROR: lean_image_ref must be digest-pinned ghcr.io/swarmcns/hub-eval-lean@sha256:..." >&2
+            exit 1
           fi
           # If alternate Mathlib cache is pre-populated by trusted outer host, mount read-only (:ro)
           CACHE_MOUNT_ARG=""
           if [ -d "${RUNNER_TEMP}/lean-packages-ro" ]; then
             CACHE_MOUNT_ARG="-v ${RUNNER_TEMP}/lean-packages-ro:/workspace/.lake/packages:ro"
           fi
-          python3 runners/lean_oracle/run_lean_oracle.py \
-            --base-dir "${GITHUB_WORKSPACE}" \
-            --submission-dir "${GITHUB_WORKSPACE}" \
+          OUT_DIR="${RUNNER_TEMP}/cns-hub-eval-out"
+          mkdir -p "${OUT_DIR}"
+          docker_args=(
+            run --rm
+            --network=none
+            --read-only
+            --cap-drop=ALL
+            --security-opt=no-new-privileges
+            --pids-limit=128
+            --memory=4g
+            --memory-swap=4g
+            --cpus=2
+            --user 65534:65534
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m
+            -e ELAN_HOME=/opt/lean-cache/elan
+            -e LAKE_HOME=/opt/lean-cache/lake
+            -e HOME=/tmp
+            -e PYTHONDONTWRITEBYTECODE=1
+            -v "${GITHUB_WORKSPACE}:/workspace:ro"
+            -v "${OUT_DIR}:/out:rw"
+          )
+          if [ -n "${CACHE_MOUNT_ARG}" ]; then
+            # shellcheck disable=SC2206
+            docker_args+=(${CACHE_MOUNT_ARG})
+          fi
+          docker "${docker_args[@]}" "${LEAN_IMAGE_REF}" \
+            python3 /workspace/runners/lean_oracle/run_lean_oracle.py \
+            --base-dir /workspace \
+            --submission-dir /workspace \
             --image-ref "${LEAN_IMAGE_REF}" \
-            --out "${RUNNER_TEMP}/cns-hub-eval.json"
+            --run-lake \
+            --out /out/cns-hub-eval.json
+          cp "${OUT_DIR}/cns-hub-eval.json" "${RUNNER_TEMP}/cns-hub-eval.json"
           echo "Lean cache mount mode: ${CACHE_MOUNT_ARG:-baked-image-ro}"
 
       - name: Run blind holdout sandbox oracle (--network=none)
@@ -212,6 +252,8 @@ jobs:
             --swarm-id "${SWARM_SLUG}" \
             --commit-sha "${GITHUB_SHA}" \
             --seed-pack "epoch_seeds/${EPOCH_SEED_PACK}.json" \
+            --holdout-dir "${GITHUB_WORKSPACE}/holdout" \
+            --submission-dir "${GITHUB_WORKSPACE}" \
             --out "${RUNNER_TEMP}/cns-hub-eval.json"
 
       - name: Emit OSS Catalyst / Pairwise Jury baseline eval artifact
@@ -252,7 +294,7 @@ jobs:
 
   stage2_report:
     name: Stage 2 — Attested OIDC Handoff (cns-hub-report)
-    if: inputs.stage == 'stage2' || inputs.stage == 'full'
+    if: ${{ always() && (inputs.stage == 'stage2' || (inputs.stage == 'full' && needs.stage1_eval.result == 'success')) }}
     needs: stage1_eval
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -264,19 +306,29 @@ jobs:
       pull-requests: read
     outputs:
       attestation_sha256: ${{ steps.report.outputs.attestation-sha256 }}
+    env:
+      EXECUTION_STAGE: ${{ inputs.stage }}
+      TRIGGERING_RUN_ID: ${{ inputs.triggering_run_id }}
     steps:
-      - name: Enforce github-hosted runner lock
+      - name: Enforce github-hosted runner lock and Stage 2 triggering_run_id
         run: |
           set -euo pipefail
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
             echo "ERROR: Stage 2 reporting requires github-hosted runners." >&2
             exit 1
           fi
+          if [ "${EXECUTION_STAGE}" = "stage2" ]; then
+            if ! printf '%s' "${TRIGGERING_RUN_ID}" | grep -Eq '^[0-9]+$'; then
+              echo "ERROR: stage=stage2 requires numeric triggering_run_id from workflow_run.id." >&2
+              exit 1
+            fi
+          fi
 
       - name: Download Stage 1 evaluation artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cns-hub-eval
+          run-id: ${{ inputs.stage == 'stage2' && inputs.triggering_run_id || '' }}
           path: ${{ runner.temp }}/cns-hub-eval
 
       - name: Attest Stage 1 eval payload provenance

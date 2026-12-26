@@ -36,7 +36,9 @@ from runners.blind_holdout.run_blind_holdout import (  # noqa: E402
     check_label_shuffle_canary,
     compute_lcb_score,
     derive_blind_seeds,
+    execute_holdout_suite,
     extract_pure_source_tarball,
+    main as holdout_main,
     suppress_raw_stdout,
 )
 from runners.lean_oracle.run_lean_oracle import (  # noqa: E402
@@ -378,6 +380,117 @@ def test_blind_holdout_hmac_seeds_lcb_canary_stdout_and_docker(tmp_path: Path) -
         assert proj["passed"] is True
 
 
+def test_blind_holdout_runner_real_execution_and_fail_closed(tmp_path: Path) -> None:
+    # 1. Missing holdout suite fails closed (never stubs passed=True / metric=1.0)
+    empty_dir = tmp_path / "empty_holdout"
+    empty_dir.mkdir()
+    out_empty = tmp_path / "out_empty.json"
+    rc_empty = holdout_main(
+        [
+            "--swarm-id",
+            "acme/demo",
+            "--commit-sha",
+            "deadbeef" * 5,
+            "--holdout-dir",
+            str(empty_dir),
+            "--out",
+            str(out_empty),
+        ]
+    )
+    assert rc_empty == 1
+    empty_payload = json.loads(out_empty.read_text(encoding="utf-8"))
+    assert empty_payload["passed"] is False
+    assert empty_payload["metric_value"] == 0.0
+    assert empty_payload["holdout_details"]["reason"] == "no_holdout_suite_found"
+
+    # 2. Real holdout_runner.py emitting JSON verdict + secret scrubbing + env scrub
+    pass_dir = tmp_path / "pass_holdout"
+    pass_dir.mkdir()
+    (pass_dir / "holdout_runner.py").write_text(
+        "\n".join(
+            [
+                "import json, os",
+                "assert 'FAKE_AMBIENT_SECRET' not in os.environ",
+                "seeds = json.loads(os.environ['CNS_HOLDOUT_SEEDS_JSON'])",
+                "assert len(seeds) == 3",
+                "print(json.dumps({'passed': True, 'metric_name': 'accuracy', 'metric_value': 0.875, 'scores': [0.85, 0.88, 0.89], 'canary_score': 0.49}))",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.environ["FAKE_AMBIENT_SECRET"] = "do-not-leak"
+    try:
+        out_pass = tmp_path / "out_pass.json"
+        rc_pass = holdout_main(
+            [
+                "--oracle",
+                "empirical_repro",
+                "--swarm-id",
+                "acme/demo",
+                "--commit-sha",
+                "deadbeef" * 5,
+                "--holdout-dir",
+                str(pass_dir),
+                "--out",
+                str(out_pass),
+            ]
+        )
+    finally:
+        os.environ.pop("FAKE_AMBIENT_SECRET", None)
+    assert rc_pass == 0
+    pass_payload = json.loads(out_pass.read_text(encoding="utf-8"))
+    assert pass_payload["passed"] is True
+    assert pass_payload["metric_name"] == "accuracy"
+    assert pass_payload["metric_value"] == 0.875
+    assert pass_payload["holdout_details"]["lcb"]["n"] == 3.0
+    assert pass_payload["holdout_details"]["canary"]["ok"] is True
+    assert pass_payload["holdout_details"]["stdout"]["stdout_suppressed"] is True
+
+    # 3. Failing canary check forces passed=False even when runner exits 0
+    canary_dir = tmp_path / "canary_holdout"
+    canary_dir.mkdir()
+    (canary_dir / "holdout_runner.py").write_text(
+        "import json; print(json.dumps({'passed': True, 'metric_value': 0.99, 'canary_score': 0.92}))\n",
+        encoding="utf-8",
+    )
+    res_canary = execute_holdout_suite(holdout_dir=canary_dir, seeds=[1, 2, 3])
+    assert res_canary["passed"] is False
+    assert res_canary["reason"] == "label_shuffle_canary_exceeded"
+
+    # 4. Non-JSON / non-pytest output fails closed (even rc=0)
+    junk_dir = tmp_path / "junk_holdout"
+    junk_dir.mkdir()
+    (junk_dir / "holdout_runner.py").write_text("print('all good trust me')\n", encoding="utf-8")
+    res_junk = execute_holdout_suite(holdout_dir=junk_dir, seeds=[1, 2, 3])
+    assert res_junk["passed"] is False
+    assert res_junk["reason"] == "holdout_unparseable_output"
+
+    # 5. Real pytest holdout suite pass & fail cases
+    pt_dir = tmp_path / "pytest_holdout"
+    (pt_dir / "tests").mkdir(parents=True)
+    (pt_dir / "tests" / "test_ok.py").write_text("def test_a(): assert 1 == 1\ndef test_b(): assert 2 == 2\n", encoding="utf-8")
+    res_pt_ok = execute_holdout_suite(holdout_dir=pt_dir, seeds=[1, 2, 3])
+    assert res_pt_ok["passed"] is True
+    assert res_pt_ok["metric_name"] == "pytest_pass_rate"
+    assert res_pt_ok["metric_value"] == 1.0
+
+    (pt_dir / "tests" / "test_fail.py").write_text("def test_bad(): assert False\n", encoding="utf-8")
+    res_pt_fail = execute_holdout_suite(holdout_dir=pt_dir, seeds=[1, 2, 3])
+    assert res_pt_fail["passed"] is False
+    assert res_pt_fail["metric_value"] == pytest.approx(2 / 3, abs=1e-4)
+    assert res_pt_fail["reason"] == "holdout_tests_failed"
+
+    # 6. Explicit holdout_cmd non-zero exit fails closed
+    res_cmd_fail = execute_holdout_suite(
+        holdout_dir=None,
+        holdout_cmd=[sys.executable, "-c", "import json, sys; print(json.dumps({'passed': False, 'metric_value': 0.25})); sys.exit(1)"],
+        seeds=[1, 2, 3],
+    )
+    assert res_cmd_fail["passed"] is False
+    assert res_cmd_fail["metric_value"] == 0.25
+
+
 # ---------------------------------------------------------------------------
 # 4. Workflow & Dockerfile static security lint
 # ---------------------------------------------------------------------------
@@ -414,6 +527,16 @@ def test_workflows_and_dockerfile_security_lint() -> None:
     assert "allowed_private_orgs:" in eval_wf
     assert ":ro" in eval_wf
     assert "cns-hub-report@" in eval_wf
+    # Stage-1 default, Stage-2 always() + triggering_run_id + run-id download
+    assert 'default: "stage1"' in eval_wf
+    assert "triggering_run_id:" in eval_wf
+    assert "always() && (inputs.stage == 'stage2' || (inputs.stage == 'full' && needs.stage1_eval.result == 'success'))" in eval_wf
+    assert "run-id: ${{ inputs.stage == 'stage2' && inputs.triggering_run_id || '' }}" in eval_wf
+    # Lean 4 kernel execution runs inside Docker with CACHE_MOUNT_ARG and --run-lake
+    assert 'docker "${docker_args[@]}" "${LEAN_IMAGE_REF}"' in eval_wf
+    assert "docker_args+=(${CACHE_MOUNT_ARG})" in eval_wf
+    assert "--run-lake" in eval_wf
+    assert "--holdout-dir" in eval_wf
 
     dockerfile = (REPO_ROOT / "docker" / "lean-mathlib" / "Dockerfile").read_text(encoding="utf-8")
     assert "lake exe cache get" in dockerfile

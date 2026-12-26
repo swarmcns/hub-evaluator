@@ -28,7 +28,12 @@ import json
 import math
 import os
 import re
+import shlex
+import site
+import subprocess
+import sys
 import tarfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -278,6 +283,282 @@ def build_holdout_docker_argv(
     ]
 
 
+def _locate_holdout_command(
+    *,
+    holdout_dir: Path | None,
+    holdout_cmd: Sequence[str] | str | None,
+) -> tuple[list[str] | None, str]:
+    """Locate the holdout command from explicit arg, ``holdout_runner.py``, or ``tests/``."""
+    if holdout_cmd:
+        if isinstance(holdout_cmd, str):
+            try:
+                parsed = shlex.split(holdout_cmd)
+            except ValueError:
+                return None, "invalid_holdout_cmd"
+            if parsed:
+                return parsed, "explicit_cmd"
+        else:
+            parsed_seq = [str(part) for part in holdout_cmd if str(part)]
+            if parsed_seq:
+                return parsed_seq, "explicit_cmd"
+
+    if holdout_dir is None or not holdout_dir.exists() or holdout_dir.is_symlink():
+        return None, "no_holdout_suite_found"
+    if not holdout_dir.is_dir():
+        return None, "invalid_holdout_dir"
+
+    runner_py = holdout_dir / "holdout_runner.py"
+    if runner_py.is_file() and not runner_py.is_symlink():
+        return [sys.executable, str(runner_py.resolve())], "holdout_runner_py"
+
+    tests_dir = holdout_dir / "tests"
+    if tests_dir.is_dir() and not tests_dir.is_symlink():
+        has_tests = any(
+            p.is_file() and not p.is_symlink() and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+            for p in tests_dir.rglob("*.py")
+        )
+        if has_tests:
+            return [sys.executable, "-m", "pytest", "-q", "--tb=no", str(tests_dir.resolve())], "pytest_suite"
+
+    return None, "no_holdout_suite_found"
+
+
+def _parse_json_object_from_output(stdout_text: str) -> dict[str, Any] | None:
+    stripped = stdout_text.strip()
+    if not stripped:
+        return None
+    try:
+        obj = json.loads(stripped)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    for line in reversed(stripped.splitlines()):
+        cand = line.strip()
+        if not cand.startswith("{") or not cand.endswith("}"):
+            continue
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _is_real_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def execute_holdout_suite(
+    *,
+    holdout_dir: Path | None,
+    holdout_cmd: Sequence[str] | str | None = None,
+    submission_dir: Path | None = None,
+    seeds: Sequence[int] = (),
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Execute the blind holdout suite in a scrubbed-env subprocess and fail closed."""
+    cmd, source = _locate_holdout_command(holdout_dir=holdout_dir, holdout_cmd=holdout_cmd)
+    if cmd is None:
+        return {
+            "passed": False,
+            "metric_name": "holdout_score",
+            "metric_value": 0.0,
+            "metric_direction": "maximize",
+            "wall_clock_s": 0.0,
+            "stdout_meta": suppress_raw_stdout(b""),
+            "lcb_stats": None,
+            "canary": None,
+            "reason": source,
+        }
+
+    cwd_path = (
+        holdout_dir.resolve()
+        if holdout_dir is not None and holdout_dir.is_dir() and not holdout_dir.is_symlink()
+        else (submission_dir.resolve() if submission_dir is not None and submission_dir.is_dir() else Path.cwd())
+    )
+    scrubbed_env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "HOME": "/tmp",
+        "CNS_HOLDOUT_SEEDS_JSON": json.dumps(list(seeds)),
+    }
+    if source == "pytest_suite":
+        try:
+            user_site = site.getusersitepackages()
+            if isinstance(user_site, str) and user_site and Path(user_site, "pytest").is_dir():
+                scrubbed_env["PYTHONPATH"] = user_site
+        except Exception:
+            pass
+    if submission_dir is not None:
+        scrubbed_env["CNS_SUBMISSION_DIR"] = str(submission_dir.resolve())
+    if holdout_dir is not None:
+        scrubbed_env["CNS_HOLDOUT_DIR"] = str(holdout_dir.resolve())
+
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd_path),
+            env=scrubbed_env,
+            capture_output=True,
+            text=True,
+            timeout=max(1.0, float(timeout_s)),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - t0
+        return {
+            "passed": False,
+            "metric_name": "holdout_score",
+            "metric_value": 0.0,
+            "metric_direction": "maximize",
+            "wall_clock_s": elapsed,
+            "stdout_meta": suppress_raw_stdout(exc.stdout or b""),
+            "lcb_stats": None,
+            "canary": None,
+            "reason": "holdout_timeout",
+        }
+    except (OSError, subprocess.SubprocessError, ValueError):
+        elapsed = time.monotonic() - t0
+        return {
+            "passed": False,
+            "metric_name": "holdout_score",
+            "metric_value": 0.0,
+            "metric_direction": "maximize",
+            "wall_clock_s": elapsed,
+            "stdout_meta": suppress_raw_stdout(b""),
+            "lcb_stats": None,
+            "canary": None,
+            "reason": "holdout_exec_error",
+        }
+
+    elapsed = time.monotonic() - t0
+    stdout_text = proc.stdout or ""
+    stdout_meta = suppress_raw_stdout(stdout_text)
+
+    json_obj = _parse_json_object_from_output(stdout_text)
+    if json_obj is not None:
+        metric_name = str(json_obj.get("metric_name") or "holdout_score").strip()[:64] or "holdout_score"
+        raw_dir = str(json_obj.get("metric_direction") or "maximize").strip()
+        metric_direction = raw_dir if raw_dir in ("maximize", "minimize", "pass_fail") else "maximize"
+        lcb_stats: dict[str, float] | None = None
+        canary: dict[str, Any] | None = None
+        metric_value: float | None = None
+        passed = False
+        reason = "ok"
+
+        raw_scores = json_obj.get("scores")
+        if isinstance(raw_scores, list) and len(raw_scores) >= MIN_EMPIRICAL_SEEDS and all(_is_real_number(v) for v in raw_scores):
+            lcb_stats = compute_lcb_score([float(v) for v in raw_scores])
+
+        if _is_real_number(json_obj.get("metric_value")):
+            metric_value = float(json_obj["metric_value"])
+        elif _is_real_number(json_obj.get("score")):
+            metric_value = float(json_obj["score"])
+        elif lcb_stats is not None:
+            metric_value = float(lcb_stats["lcb"])
+
+        if isinstance(json_obj.get("passed"), bool):
+            passed = bool(json_obj["passed"]) and proc.returncode == 0
+            if metric_value is None:
+                metric_value = 1.0 if passed else 0.0
+            if not passed:
+                reason = str(json_obj.get("reason") or ("holdout_nonzero_exit" if proc.returncode != 0 else "holdout_failed"))
+        elif (
+            _is_real_number(json_obj.get("passed_count"))
+            and _is_real_number(json_obj.get("total"))
+            and float(json_obj["total"]) > 0
+        ):
+            pc = float(json_obj["passed_count"])
+            tot = float(json_obj["total"])
+            metric_value = round(pc / tot, 6)
+            passed = (pc == tot) and proc.returncode == 0
+            if not passed:
+                reason = "holdout_tests_failed" if pc != tot else "holdout_nonzero_exit"
+        elif metric_value is not None:
+            passed = proc.returncode == 0
+            if not passed:
+                reason = "holdout_nonzero_exit"
+        else:
+            metric_value = 0.0
+            passed = False
+            reason = "holdout_json_missing_verdict"
+
+        if _is_real_number(json_obj.get("canary_score")):
+            canary = check_label_shuffle_canary(float(json_obj["canary_score"]))
+            if not canary["ok"]:
+                passed = False
+                reason = str(canary["reason"])
+
+        return {
+            "passed": passed,
+            "metric_name": metric_name,
+            "metric_value": round(float(metric_value), 6),
+            "metric_direction": metric_direction,
+            "wall_clock_s": elapsed,
+            "stdout_meta": stdout_meta,
+            "lcb_stats": lcb_stats,
+            "canary": canary,
+            "reason": reason,
+        }
+
+    # Parse pytest summary output if running a pytest suite
+    is_pytest = (
+        source == "pytest_suite"
+        or Path(cmd[0]).name.startswith("pytest")
+        or (len(cmd) >= 3 and cmd[1] == "-m" and cmd[2] == "pytest")
+    )
+    if is_pytest:
+        combined = f"{stdout_text}\n{proc.stderr or ''}"
+        m_pass = re.search(r"\b(\d+)\s+passed\b", combined)
+        m_fail = re.search(r"\b(\d+)\s+failed\b", combined)
+        m_err = re.search(r"\b(\d+)\s+errors?\b", combined)
+        passed_c = int(m_pass.group(1)) if m_pass else 0
+        failed_c = int(m_fail.group(1)) if m_fail else 0
+        error_c = int(m_err.group(1)) if m_err else 0
+        total_c = passed_c + failed_c + error_c
+        if total_c > 0:
+            pass_rate = round(passed_c / total_c, 6)
+            ok = proc.returncode == 0 and failed_c == 0 and error_c == 0 and passed_c > 0
+            return {
+                "passed": ok,
+                "metric_name": "pytest_pass_rate",
+                "metric_value": pass_rate,
+                "metric_direction": "maximize",
+                "wall_clock_s": elapsed,
+                "stdout_meta": stdout_meta,
+                "lcb_stats": None,
+                "canary": None,
+                "reason": "ok" if ok else "holdout_tests_failed",
+            }
+        return {
+            "passed": False,
+            "metric_name": "pytest_pass_rate",
+            "metric_value": 0.0,
+            "metric_direction": "maximize",
+            "wall_clock_s": elapsed,
+            "stdout_meta": stdout_meta,
+            "lcb_stats": None,
+            "canary": None,
+            "reason": "holdout_pytest_no_tests_parsed",
+        }
+
+    return {
+        "passed": False,
+        "metric_name": "holdout_score",
+        "metric_value": 0.0,
+        "metric_direction": "maximize",
+        "wall_clock_s": elapsed,
+        "stdout_meta": stdout_meta,
+        "lcb_stats": None,
+        "canary": None,
+        "reason": "holdout_nonzero_exit" if proc.returncode != 0 else "holdout_unparseable_output",
+    }
+
+
 def build_eval_payload(
     *,
     oracle: str = "deterministic_sandbox",
@@ -292,6 +573,7 @@ def build_eval_payload(
     lcb_stats: dict[str, float] | None = None,
     canary: dict[str, Any] | None = None,
     stdout_meta: dict[str, Any] | None = None,
+    reason: str = "ok",
 ) -> dict[str, Any]:
     """Emit strict ``cns-hub-eval.json`` payload compatible with ``actions/cns-hub-report``."""
     eff_oracle = oracle if oracle in ("deterministic_sandbox", "empirical_repro") else "deterministic_sandbox"
@@ -317,6 +599,7 @@ def build_eval_payload(
             "lcb": lcb_stats,
             "canary": canary,
             "stdout": stdout_meta or suppress_raw_stdout(b""),
+            "reason": reason,
         },
     }
     return payload
@@ -330,6 +613,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed-pack", default="", help="Optional epoch seed pack JSON path")
     parser.add_argument("--season-salt-env", default="CNS_SEASON_SALT")
     parser.add_argument("--seed-count", type=int, default=MIN_EMPIRICAL_SEEDS)
+    parser.add_argument("--holdout-dir", default="", help="Directory containing holdout_runner.py or tests/")
+    parser.add_argument("--holdout-cmd", default="", help="Explicit holdout executable command string")
+    parser.add_argument("--submission-dir", default="", help="Directory containing submission source")
+    parser.add_argument("--timeout-s", type=float, default=120.0, help="Subprocess timeout in seconds")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
@@ -341,19 +628,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         salt = "offline-dry-run-salt"
 
     seeds = derive_blind_seeds(salt, args.swarm_id, args.commit_sha, count=max(MIN_EMPIRICAL_SEEDS, args.seed_count))
+    outcome = execute_holdout_suite(
+        holdout_dir=Path(args.holdout_dir) if args.holdout_dir else None,
+        holdout_cmd=args.holdout_cmd or None,
+        submission_dir=Path(args.submission_dir) if args.submission_dir else None,
+        seeds=seeds,
+        timeout_s=args.timeout_s,
+    )
     payload = build_eval_payload(
         oracle=args.oracle,
-        metric_name="holdout_score",
-        metric_value=1.0,
-        metric_direction="maximize",
-        passed=True,
+        metric_name=outcome["metric_name"],
+        metric_value=outcome["metric_value"],
+        metric_direction=outcome["metric_direction"],
+        passed=outcome["passed"],
+        wall_clock_s=outcome["wall_clock_s"],
         seeds=seeds,
-        stdout_meta=suppress_raw_stdout(b""),
+        lcb_stats=outcome["lcb_stats"],
+        canary=outcome["canary"],
+        stdout_meta=outcome["stdout_meta"],
+        reason=outcome["reason"],
     )
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return 0
+    return 0 if payload["passed"] else 1
 
 
 if __name__ == "__main__":
