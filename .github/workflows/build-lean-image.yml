@@ -77,19 +77,25 @@ jobs:
           SAFE_TC="$(printf '%s' "${LEAN_TOOLCHAIN}" | tr '/:' '--')"
           SAFE_ML="$(printf '%s' "${MATHLIB_REV}" | tr '/:' '--')"
           TAG="${IMAGE_NAME}:${SAFE_TC}-${SAFE_ML}"
-          docker build \
+          # Disable BuildKit unsigned provenance/sbom manifests so GHCR links the
+          # package via org.opencontainers.image.source; Sigstore SLSA provenance
+          # is attached by actions/attest-build-provenance in the next step.
+          docker buildx build \
+            --provenance=false \
+            --sbom=false \
+            --push \
             --file docker/lean-mathlib/Dockerfile \
             --build-arg "LEAN_TOOLCHAIN=${LEAN_TOOLCHAIN}" \
             --build-arg "MATHLIB_REV=${MATHLIB_REV}" \
             --build-arg "LEAN4CHECKER_REV=${LEAN4CHECKER_REV}" \
             --tag "${TAG}" \
             --tag "${IMAGE_NAME}:sha-${GITHUB_SHA}" \
+            --metadata-file "${RUNNER_TEMP}/docker-metadata.json" \
             docker/lean-mathlib
-          docker push "${TAG}"
-          docker push "${IMAGE_NAME}:sha-${GITHUB_SHA}"
-          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${TAG}" | awk -F@ '{print $2}')"
+          DIGEST="$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("containerimage.digest", ""))' "${RUNNER_TEMP}/docker-metadata.json")"
           if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
             echo "ERROR: Invalid emitted image digest: ${DIGEST}" >&2
+            cat "${RUNNER_TEMP}/docker-metadata.json" >&2
             exit 1
           fi
           echo "image_tag=${TAG}" >> "${GITHUB_OUTPUT}"
