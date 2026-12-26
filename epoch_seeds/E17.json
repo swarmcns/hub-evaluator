@@ -1,0 +1,22 @@
+{
+  "epoch_number": 17,
+  "epoch_pack_id": "E17",
+  "fallback_tier": 2,
+  "immutable": true,
+  "pack_digest_sha256": "9828fc254458338b26f6962e261966d136d376ff1b1fb58581c7043eb6164323",
+  "schema_version": 1,
+  "season": "season-0",
+  "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
+  "seeds": [
+    402352677,
+    147359945,
+    1546815790,
+    654912237,
+    1424930951,
+    246589709,
+    1983019283,
+    1329548490
+  ],
+  "swarm_slug": "swarmcns-arena/swarm-wars-ctf",
+  "title": "Season 0 Epoch E17 \u2014 swarm-wars-ctf"
+}

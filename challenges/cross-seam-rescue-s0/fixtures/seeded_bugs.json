@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "challenge": "cross-seam-rescue-s0",
+  "par_bot_bugs_fixed": 6,
+  "total_bugs": 10,
+  "bugs": [
+    {"id": "CS-01", "seam": "api->db", "title": "Idempotency key race under concurrent POST retry", "severity": "p0"},
+    {"id": "CS-02", "seam": "api->cache", "title": "Stale ETag served after PATCH mutation", "severity": "p1"},
+    {"id": "CS-03", "seam": "worker->cache", "title": "Local-timezone naive timestamp poisons UTC cache key", "severity": "p1"},
+    {"id": "CS-04", "seam": "worker->db", "title": "Inverted lock ordering causes SQLite busy deadlock", "severity": "p0"},
+    {"id": "CS-05", "seam": "ui->api", "title": "Unbounded pagination cursor loops on duplicate updated_at", "severity": "p1"},
+    {"id": "CS-06", "seam": "api->auth", "title": "Case-sensitive handle check bypasses uniqueness guard", "severity": "p1"},
+    {"id": "CS-07", "seam": "worker->queue", "title": "Non-atomic ack commits before DB write finishes", "severity": "p0"},
+    {"id": "CS-08", "seam": "ui->cache", "title": "Optimistic rollback discards unrelated concurrent row edit", "severity": "p2"},
+    {"id": "CS-09", "seam": "api->export", "title": "CSV formula injection unescaped on leading equals/plus", "severity": "p1"},
+    {"id": "CS-10", "seam": "db->migration", "title": "Missing foreign-key pragma silently orphans child rows", "severity": "p1"}
+  ]
+}

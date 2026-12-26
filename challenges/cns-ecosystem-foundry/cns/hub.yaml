@@ -1,0 +1,45 @@
+schema_version: 1
+hub_opt_in: true
+slug: "swarmcns-arena/cns-ecosystem-foundry"
+title: "SwarmCNS Universal Adapters & Blueprints"
+summary: "Community Thin-Repo blueprints, CI adapters, and editor hooks organized into 25 strictly disjoint Ready cards."
+mode: open_build
+status: active
+editorial_lane: frontier_curated
+continuous_frontier: false
+min_cns_version: "2.9.0"
+tags:
+  - open-build
+  - adapters
+  - blueprints
+  - season-0
+join_policy:
+  access: open_fork_pr
+  accepting_contributors: true
+  auto_eval_fork_prs: true
+  auto_merge_mode: skeptic_verified
+  trusted_skeptic_source: "cns-skeptic-check"
+  require_cns_proof: true
+  require_cross_model: true
+  max_diff_files: 15
+  max_diff_lines: 1000
+evaluator:
+  kind: pr_proof_only
+  verification_oracle: oss_catalyst
+  provisional_window_days: 0
+  workflow: ".github/workflows/evaluate-pr.yml"
+  metric_name: checks_passed
+  metric_direction: pass_fail
+  deterministic_seed: true
+  holdout_protected: false
+  replay_artifact: false
+  runner_metered: false
+  compute_profile: cpu_micro
+weight_classes:
+  - open
+  - efficiency
+cred_policy:
+  award_on:
+    - verified_pr_merge
+    - skeptic_defect_catch
+  require_telemetry_disclosure: false

@@ -1,0 +1,531 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Comprehensive offline tests for hub-evaluator (S3-03).
+
+Covers:
+  - 26 pre-committed deterministic epoch seed packs (E01..E26) + manifest.json
+  - Lean 4 kernel oracle runner (locks, binaries, metaprogramming, harness, Docker, CollectAxioms)
+  - Blind holdout runner (tarball safety, HMAC-SHA256 re-seeding, LCB, canary, stdout scrub, Docker)
+  - Workflow & Dockerfile static security lint (40-char SHA pins, zero pull_request_target, Wave 3.5 inputs)
+  - All 8 Season 0 flagship challenge manifests (#0-#7) + disjoint Ready card counts (25/20/20/15)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from runners.blind_holdout.run_blind_holdout import (  # noqa: E402
+    HoldoutValidationError,
+    MAX_TARBALL_BYTES,
+    build_eval_payload as build_holdout_eval_payload,
+    build_holdout_docker_argv,
+    check_label_shuffle_canary,
+    compute_lcb_score,
+    derive_blind_seeds,
+    extract_pure_source_tarball,
+    suppress_raw_stdout,
+)
+from runners.lean_oracle.run_lean_oracle import (  # noqa: E402
+    build_collect_axioms_snippet,
+    build_lean_docker_argv,
+    check_verify_harness_binding,
+    evaluate_lean_submission,
+    parse_collect_axioms_output,
+    reject_pr_binaries_and_symlinks,
+    scan_strict_metaprog,
+    sha256_file_hex,
+)
+
+SWARMCNS_ROOT = Path("/Users/nova/swarmcns")
+HAS_SWARMCNS = SWARMCNS_ROOT.is_dir()
+SAMPLE_IMAGE_DIGEST = (
+    "ghcr.io/swarmcns/hub-eval-lean@sha256:" + "a" * 64
+)
+
+
+def _make_tar_bytes(entries: list[tuple[str, bytes, int, str]]) -> bytes:
+    """Create an in-memory tar.gz archive. Each tuple: (name, data, mode, kind)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data, mode, kind in entries:
+            info = tarfile.TarInfo(name=name)
+            info.mode = mode
+            if kind == "reg":
+                info.type = tarfile.REGTYPE
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            elif kind == "sym":
+                info.type = tarfile.SYMTYPE
+                info.linkname = data.decode("utf-8")
+                tf.addfile(info)
+            elif kind == "lnk":
+                info.type = tarfile.LNKTYPE
+                info.linkname = data.decode("utf-8")
+                tf.addfile(info)
+            elif kind == "fifo":
+                info.type = tarfile.FIFOTYPE
+                tf.addfile(info)
+    return buf.getvalue()
+
+
+def _copy_lean_challenge(dest: Path) -> None:
+    src = REPO_ROOT / "challenges" / "lean4-swarm-primitives"
+    for name in (
+        "ChallengeStatement.lean",
+        "NonVacuityWitness.lean",
+        "Submission.lean",
+        "VerifyHarness.lean",
+        "lakefile.toml",
+        "lake-manifest.json",
+        "lean-toolchain",
+    ):
+        shutil.copy2(src / name, dest / name)
+
+
+# ---------------------------------------------------------------------------
+# 1. Epoch seed packs E01..E26
+# ---------------------------------------------------------------------------
+
+
+def test_epoch_seed_packs_26_deterministic_and_unique() -> None:
+    seed_dir = REPO_ROOT / "epoch_seeds"
+    manifest = json.loads((seed_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == 1
+    assert manifest["pack_count"] == 26
+    assert len(manifest["packs"]) == 26
+
+    seen_digests: set[str] = set()
+    seen_seed_tuples: set[tuple[int, ...]] = set()
+    for idx in range(1, 27):
+        eid = f"E{idx:02d}"
+        pack_path = seed_dir / f"{eid}.json"
+        assert pack_path.is_file(), f"Missing {pack_path}"
+        raw = pack_path.read_bytes()
+        pack = json.loads(raw.decode("utf-8"))
+        entry = manifest["packs"][idx - 1]
+        assert entry["epoch_pack_id"] == eid
+        assert entry["file_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert entry["pack_digest_sha256"] == pack["pack_digest_sha256"]
+        assert pack["epoch_pack_id"] == eid
+        assert pack["immutable"] is True
+        assert pack["fallback_tier"] == 2
+        assert len(pack["seeds"]) >= 3
+        assert pack["pack_digest_sha256"] not in seen_digests
+        seen_digests.add(pack["pack_digest_sha256"])
+        t = tuple(pack["seeds"])
+        assert t not in seen_seed_tuples
+        seen_seed_tuples.add(t)
+
+        # Verify determinism from documented domain formula
+        domain = f"cns-hub:season-0:epoch:{eid}:{pack['swarm_slug']}"
+        assert pack["pack_digest_sha256"] == hashlib.sha256(domain.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# 2. Lean 4 kernel oracle runner
+# ---------------------------------------------------------------------------
+
+
+def test_lean_oracle_accepts_clean_season_zero_challenge(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    sub = tmp_path / "sub"
+    base.mkdir()
+    sub.mkdir()
+    _copy_lean_challenge(base)
+    _copy_lean_challenge(sub)
+
+    lean_audit_path = SWARMCNS_ROOT / "modules" / "lean" / "lean_audit.py"
+    result = evaluate_lean_submission(
+        base,
+        sub,
+        image_ref=SAMPLE_IMAGE_DIGEST,
+        run_lake=False,
+        lean_audit_path=lean_audit_path if lean_audit_path.is_file() else None,
+    )
+    assert result["passed"] is True
+    assert result["verification_oracle"] == "lean4_kernel"
+    assert result["lean_audit"]["verify_harness_defeq_ok"] is True
+    assert result["lean_audit"]["non_vacuity_linked"] is True
+    assert result["lean_audit"]["metaprog_clean"] is True
+    assert result["lean_oracle_details"]["locked_hashes_ok"] is True
+    assert result["lean_oracle_details"]["pr_binaries_rejected"] is True
+    assert result["lean_oracle_details"]["findings"] == []
+    # Offline static run must NOT fake kernel verification
+    assert result["lean_audit"]["lean4checker_ok"] is False
+    assert result["lean_audit"]["standard_axioms_only"] is False
+
+    if HAS_SWARMCNS:
+        sys.path.insert(0, str(SWARMCNS_ROOT / "actions" / "cns-hub-report"))
+        import report as hub_report  # type: ignore[import-not-found]
+
+        projected = hub_report.project_eval_payload_v1(result)
+        assert projected["verification_oracle"] == "lean4_kernel"
+        assert projected["lean_audit"]["verify_harness_defeq_ok"] is True
+
+
+@pytest.mark.parametrize(
+    "bad_snippet,expected_rule",
+    [
+        ("theorem t : True := by sorry\n", "sorry"),
+        ("theorem t : True := by admit\n", "admit"),
+        ("theorem t : True := Lean.sorryAx\n", "sorryAx"),
+        ("axiom bad : False\n", "custom_axiom"),
+        ("theorem t : 1 + 1 = 2 := by native_decide\n", "native_decide"),
+        ("unsafe def f : Nat := 0\n", "unsafe"),
+        ("@[implemented_by foo] def bar : Nat := 0\n", "implemented_by"),
+        ("@[extern \"c_fn\"] def bar : Nat := 0\n", "extern"),
+        ("@[csimp] theorem eq_fn : True := True.intro\n", "csimp"),
+        ("run_cmd IO.println \"hi\"\n", "run_cmd"),
+        ("#eval 1 + 1\n", "hash_eval"),
+        ("initialize x : Nat ← pure 0\n", "initialize"),
+        ("@[init foo] def bar : Nat := 0\n", "init_attr"),
+        ("set_option debug.skipKernelTC true\n", "skip_kernel_tc"),
+        ("def f := IO.Process.spawn {}\n", "io_process"),
+        ("def f := IO.FS.readFile \"a\"\n", "io_fs"),
+        ("set_option maxHeartbeats 0\n", "max_heartbeats_zero"),
+        ("elab \"boom\" : tactic => pure ()\n", "untrusted_elab_macro"),
+        ("macro \"m\" : term => `(1)\n", "untrusted_elab_macro"),
+        ("syntax \"foo\" : term\n", "syntax_extension"),
+        ("open IO\ndef f := Process.spawn {}\n", "io_process"),
+    ],
+)
+def test_lean_oracle_strict_metaprog_rejects_cheats(bad_snippet: str, expected_rule: str) -> None:
+    hits = scan_strict_metaprog(bad_snippet, file_label="Submission.lean")
+    assert any(h["rule"] == expected_rule for h in hits), f"Expected {expected_rule}, got {hits}"
+
+
+def test_lean_oracle_ignores_cheats_in_comments_and_strings() -> None:
+    clean = """
+    -- sorry native_decide axiom IO.Process
+    /- nested /- #eval unsafe -/ macro -/
+    def msg : String := "sorry native_decide run_cmd"
+    theorem ok_thm : True := True.intro
+    """
+    assert scan_strict_metaprog(clean, file_label="Submission.lean") == []
+
+
+def test_lean_oracle_rejects_mutated_locked_sha(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    sub = tmp_path / "sub"
+    base.mkdir()
+    sub.mkdir()
+    _copy_lean_challenge(base)
+    _copy_lean_challenge(sub)
+    (sub / "ChallengeStatement.lean").write_text(
+        (sub / "ChallengeStatement.lean").read_text(encoding="utf-8") + "\n-- tampered\n",
+        encoding="utf-8",
+    )
+    res = evaluate_lean_submission(base, sub, run_lake=False)
+    assert res["passed"] is False
+    assert res["lean_oracle_details"]["locked_hashes_ok"] is False
+    assert any(f["rule"] == "locked_file_mutated" for f in res["lean_oracle_details"]["findings"])
+
+
+@pytest.mark.parametrize(
+    "bad_rel",
+    ["Submission.olean", "Submission.ilean", "shim.c", "libbad.so", ".lake/build/x.olean"],
+)
+def test_lean_oracle_rejects_pr_binaries_and_lake_cache(tmp_path: Path, bad_rel: str) -> None:
+    sub = tmp_path / "sub"
+    target = sub / bad_rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"binary")
+    hits = reject_pr_binaries_and_symlinks(sub)
+    assert len(hits) >= 1
+
+
+def test_lean_oracle_rejects_symlink_in_submission(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    ext = tmp_path / "outside.lean"
+    ext.write_text("-- outside\n", encoding="utf-8")
+    os.symlink(ext, sub / "Submission.lean")
+    hits = reject_pr_binaries_and_symlinks(sub)
+    assert any(h["rule"] == "pr_symlink_forbidden" for h in hits)
+
+
+def test_lean_oracle_harness_binding_and_collect_axioms_and_docker(tmp_path: Path) -> None:
+    ok_d, ok_nv, errs = check_verify_harness_binding(
+        "theorem a : ChallengeStatement.target_prop := True.intro\n"
+    )
+    assert ok_d is False
+    assert ok_nv is False
+    assert len(errs) == 2
+
+    snip = build_collect_axioms_snippet(["VerifyHarness"], ["_hub_verified_proof"])
+    assert "Lean.CollectAxioms.collect" in snip
+    ok_ax, parsed = parse_collect_axioms_output(
+        "CNS_AXIOMS:_hub_verified_proof:propext,Classical.choice,Quot.sound\n",
+        ["_hub_verified_proof"],
+    )
+    assert ok_ax is True
+    assert set(parsed["_hub_verified_proof"]) == {"propext", "Classical.choice", "Quot.sound"}
+
+    bad_ax, _ = parse_collect_axioms_output(
+        "CNS_AXIOMS:_hub_verified_proof:propext,Lean.ofReduceBool\n",
+        ["_hub_verified_proof"],
+    )
+    assert bad_ax is False
+
+    argv = build_lean_docker_argv(
+        image_ref=SAMPLE_IMAGE_DIGEST,
+        workspace_dir=tmp_path,
+        lake_packages_cache_dir=tmp_path / "cache",
+    )
+    assert "--network=none" in argv
+    assert "--read-only" in argv
+    assert "--cap-drop=ALL" in argv
+    assert "65534:65534" in argv
+    assert any(a.endswith(":/workspace/.lake/packages:ro") for a in argv)
+    with pytest.raises(ValueError):
+        build_lean_docker_argv(image_ref="ghcr.io/swarmcns/hub-eval-lean:latest", workspace_dir=tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# 3. Blind holdout runner
+# ---------------------------------------------------------------------------
+
+
+def test_blind_holdout_tarball_safety(tmp_path: Path) -> None:
+    good = _make_tar_bytes([("src/main.py", b"print(1)\n", 0o644, "reg")])
+    extracted = extract_pure_source_tarball(good, tmp_path / "good")
+    assert extracted == ["src/main.py"]
+    assert ((tmp_path / "good" / "src" / "main.py").stat().st_mode & 0o777) == 0o644
+
+    # Oversize archive
+    with pytest.raises(HoldoutValidationError):
+        extract_pure_source_tarball(b"x" * (MAX_TARBALL_BYTES + 1), tmp_path / "big")
+
+    bad_cases = [
+        [("../escape.py", b"x", 0o644, "reg")],
+        [("/abs.py", b"x", 0o644, "reg")],
+        [(".env", b"x", 0o644, "reg")],
+        [("src/link.py", b"/etc/passwd", 0o644, "sym")],
+        [("src/hard.py", b"src/main.py", 0o644, "lnk")],
+        [("src/pipe", b"", 0o644, "fifo")],
+        [("src/run.sh", b"echo hi", 0o755, "reg")],
+        [("src/priv.py", b"x", 0o600, "reg")],
+        [("src/dup.py", b"a", 0o644, "reg"), ("src/dup.py", b"b", 0o644, "reg")],
+    ]
+    for idx, entries in enumerate(bad_cases):
+        blob = _make_tar_bytes(entries)
+        with pytest.raises(HoldoutValidationError):
+            extract_pure_source_tarball(blob, tmp_path / f"bad_{idx}")
+
+
+def test_blind_holdout_hmac_seeds_lcb_canary_stdout_and_docker(tmp_path: Path) -> None:
+    s1 = derive_blind_seeds("salt-a", "swarm-1", "deadbeef", count=3)
+    s2 = derive_blind_seeds("salt-a", "swarm-1", "deadbeef", count=3)
+    s3 = derive_blind_seeds("salt-b", "swarm-1", "deadbeef", count=3)
+    assert s1 == s2
+    assert s1 != s3
+    assert len(s1) == 3
+    with pytest.raises(HoldoutValidationError):
+        derive_blind_seeds("salt-a", "swarm-1", "deadbeef", count=2)
+
+    stats = compute_lcb_score([0.80, 0.85, 0.82])
+    assert stats["lcb"] < stats["mean"]
+    assert check_label_shuffle_canary(0.50)["ok"] is True
+    assert check_label_shuffle_canary(0.75)["ok"] is False
+
+    scrubbed = suppress_raw_stdout("SECRET_HOLDOUT_ANSWER_42")
+    assert scrubbed["stdout_suppressed"] is True
+    assert "SECRET_HOLDOUT_ANSWER_42" not in json.dumps(scrubbed)
+    assert len(scrubbed["stdout_sha256"]) == 64
+
+    argv = build_holdout_docker_argv(
+        image_ref="python:3.12-slim",
+        source_dir=tmp_path,
+        holdout_dir=tmp_path,
+        entrypoint=("python3", "/workspace/src/main.py"),
+    )
+    assert "--network=none" in argv
+    assert "--read-only" in argv
+    assert "--cap-drop=ALL" in argv
+    assert "65534:65534" in argv
+    assert any(a.endswith(":/workspace/src:ro") for a in argv)
+    assert any(a.endswith(":/workspace/holdout:ro") for a in argv)
+
+    payload = build_holdout_eval_payload(
+        oracle="empirical_repro",
+        metric_value=stats["lcb"],
+        passed=True,
+        seeds=s1,
+        lcb_stats=stats,
+        canary=check_label_shuffle_canary(0.50),
+        stdout_meta=scrubbed,
+    )
+    if HAS_SWARMCNS:
+        sys.path.insert(0, str(SWARMCNS_ROOT / "actions" / "cns-hub-report"))
+        import report as hub_report  # type: ignore[import-not-found]
+
+        proj = hub_report.project_eval_payload_v1(payload)
+        assert proj["verification_oracle"] == "empirical_repro"
+        assert proj["passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# 4. Workflow & Dockerfile static security lint
+# ---------------------------------------------------------------------------
+
+
+def test_workflows_and_dockerfile_security_lint() -> None:
+    wf_dir = REPO_ROOT / ".github" / "workflows"
+    wf_files = sorted(wf_dir.glob("*.yml"))
+    assert len(wf_files) >= 2
+
+    uses_re = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)", re.MULTILINE)
+    pinned_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+    retention_re = re.compile(r"retention-days:\s*(\d+)")
+    timeout_re = re.compile(r"timeout-minutes:\s*(\d+)")
+
+    for wf in wf_files:
+        text = wf.read_text(encoding="utf-8")
+        assert "pull_request_target" not in text, f"pull_request_target forbidden in {wf.name}"
+        for ref in uses_re.findall(text):
+            assert pinned_re.fullmatch(ref), f"Unpinned action in {wf.name}: {ref}"
+        for days in retention_re.findall(text):
+            assert int(days) == 1, f"Expected retention-days: 1 in {wf.name}, got {days}"
+        # Every checkout must set persist-credentials: false
+        checkout_count = text.count("uses: actions/checkout@")
+        assert text.count("persist-credentials: false") >= checkout_count, wf.name
+
+    eval_wf = (wf_dir / "evaluate-pr.yml").read_text(encoding="utf-8")
+    for mins in timeout_re.findall(eval_wf):
+        assert int(mins) <= 10, f"evaluate-pr.yml job timeout > 10m: {mins}"
+    assert "github-hosted" in eval_wf
+    assert "actions/attest-build-provenance@" in eval_wf
+    assert "approved_base_monotonic" in eval_wf
+    assert "hub_url:" in eval_wf
+    assert "allowed_private_orgs:" in eval_wf
+    assert ":ro" in eval_wf
+    assert "cns-hub-report@" in eval_wf
+
+    dockerfile = (REPO_ROOT / "docker" / "lean-mathlib" / "Dockerfile").read_text(encoding="utf-8")
+    assert "lake exe cache get" in dockerfile
+    assert "lean4checker" in dockerfile
+    assert "/opt/lean-cache" in dockerfile
+    assert "0444" in dockerfile
+    assert "USER 65534:65534" in dockerfile
+
+    build_wf = (wf_dir / "build-lean-image.yml").read_text(encoding="utf-8")
+    assert "ghcr.io/swarmcns/hub-eval-lean" in build_wf
+    assert "sha256:" in build_wf
+    assert "actions/attest-build-provenance@" in build_wf
+
+
+# ---------------------------------------------------------------------------
+# 5. Season 0 Challenge Pack (#0-#7) & Thin-Repo Epics
+# ---------------------------------------------------------------------------
+
+
+def test_all_8_season_zero_manifests_and_disjoint_epics() -> None:
+    challenges_dir = REPO_ROOT / "challenges"
+    dirs = sorted(d for d in challenges_dir.iterdir() if d.is_dir())
+    expected_slugs = {
+        "swarm-wars-ctf",
+        "polyglot-json-repair",
+        "cross-seam-rescue-s0",
+        "synapse-runner-jam",
+        "cns-ecosystem-foundry",
+        "oss-hardening-commons",
+        "lean4-swarm-primitives",
+        "catalyst-mcp-security-scanner",
+    }
+    assert {d.name for d in dirs} == expected_slugs
+
+    if HAS_SWARMCNS:
+        sys.path.insert(0, str(SWARMCNS_ROOT / "framework"))
+        import cns_hub  # type: ignore[import-not-found]
+
+        for d in dirs:
+            res = cns_hub.load_and_validate_hub_manifest(d)
+            assert res["ok"] is True, f"{d.name} failed cns_hub validation: {res['errors']}"
+            assert res["decision"] == "allow_manifest"
+
+            if d.name == "lean4-swarm-primitives":
+                expected_sha = sha256_file_hex(d / "ChallengeStatement.lean")
+                assert (
+                    res["manifest"]["evaluator"]["lean_audit"]["locked_statement_sha256"]
+                    == expected_sha
+                )
+
+    expected_epics = [
+        ("cns-ecosystem-foundry", "EPIC_001_ECO", 25),
+        ("oss-hardening-commons", "EPIC_001_HRD", 20),
+        ("lean4-swarm-primitives", "EPIC_001_L4P", 20),
+        ("catalyst-mcp-security-scanner", "EPIC_001_MCP", 15),
+    ]
+    owns_re = re.compile(r'^owns_paths:\s*\["([^"]+)"\]', re.MULTILINE)
+    for repo_name, epic_id, expected_count in expected_epics:
+        ep_path = challenges_dir / repo_name / "specs" / epic_id
+        cards = sorted((ep_path / "_cns" / "work").glob("*.md"))
+        assert len(cards) == expected_count, f"{repo_name} expected {expected_count} cards, got {len(cards)}"
+        seen_owns: set[str] = set()
+        for card in cards:
+            text = card.read_text(encoding="utf-8")
+            m = owns_re.search(text)
+            assert m, f"Missing owns_paths in {card}"
+            own = m.group(1)
+            assert own not in seen_owns, f"Overlapping owns_paths {own!r} in {repo_name}"
+            seen_owns.add(own)
+            assert "status: todo" in text
+            assert "depends_on: []" in text
+
+        if HAS_SWARMCNS:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SWARMCNS_ROOT / "framework" / "epic.py"),
+                    "validate",
+                    "--strict",
+                    "--epic",
+                    str(ep_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"epic.py validate failed for {repo_name}: {proc.stdout}\n{proc.stderr}"
+
+
+def test_par_bot_baseline_evaluators_execute_cleanly() -> None:
+    p1 = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "challenges/polyglot-json-repair/evaluator/run_eval.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(p1.stdout)["passed"] == 6
+
+    p2 = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "challenges/cross-seam-rescue-s0/evaluator/run_eval.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(p2.stdout)["fixed"] == 6
+
+    p3 = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "challenges/synapse-runner-jam/evaluator/grade_jam.py")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    d3 = json.loads(p3.stdout)
+    assert d3["checks"]["under_64kb"] is True
+    assert d3["auto_score_of_60"] == 60.0

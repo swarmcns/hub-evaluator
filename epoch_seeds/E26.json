@@ -1,0 +1,22 @@
+{
+  "epoch_number": 26,
+  "epoch_pack_id": "E26",
+  "fallback_tier": 2,
+  "immutable": true,
+  "pack_digest_sha256": "5674c2d40e5c34e244e62690fd49721322c58d90c66c3da8fa7d4711966f75a4",
+  "schema_version": 1,
+  "season": "season-0",
+  "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
+  "seeds": [
+    201195879,
+    1424433600,
+    132998501,
+    1733353306,
+    1739906737,
+    1191616468,
+    663097855,
+    1599867290
+  ],
+  "swarm_slug": "swarmcns-arena/polyglot-json-repair",
+  "title": "Season 0 Epoch E26 \u2014 polyglot-json-repair"
+}

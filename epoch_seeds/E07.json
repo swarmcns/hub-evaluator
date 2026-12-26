@@ -1,0 +1,22 @@
+{
+  "epoch_number": 7,
+  "epoch_pack_id": "E07",
+  "fallback_tier": 2,
+  "immutable": true,
+  "pack_digest_sha256": "db8a9d5b789be88e2667187bf73c1ebddb63443afe9fde8a987c4c4e99848931",
+  "schema_version": 1,
+  "season": "season-0",
+  "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
+  "seeds": [
+    787536701,
+    704365561,
+    1284857812,
+    1818171193,
+    1414841105,
+    359576620,
+    661184134,
+    1351528297
+  ],
+  "swarm_slug": "swarmcns-arena/lean4-swarm-primitives",
+  "title": "Season 0 Epoch E07 \u2014 lean4-swarm-primitives"
+}

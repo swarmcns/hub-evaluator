@@ -1,0 +1,22 @@
+{
+  "epoch_number": 9,
+  "epoch_pack_id": "E09",
+  "fallback_tier": 2,
+  "immutable": true,
+  "pack_digest_sha256": "8b11b393e18ec035f8626c5c1ce6a2d2e12873290a4725f64d6cff1eb3f34de4",
+  "schema_version": 1,
+  "season": "season-0",
+  "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
+  "seeds": [
+    75086209,
+    1583322644,
+    1910713222,
+    1887858225,
+    1450338886,
+    893442884,
+    737113008,
+    1395202701
+  ],
+  "swarm_slug": "swarmcns-arena/swarm-wars-ctf",
+  "title": "Season 0 Epoch E09 \u2014 swarm-wars-ctf"
+}

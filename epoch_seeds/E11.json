@@ -1,0 +1,22 @@
+{
+  "epoch_number": 11,
+  "epoch_pack_id": "E11",
+  "fallback_tier": 2,
+  "immutable": true,
+  "pack_digest_sha256": "291a906c561f791a463f6f1cc75aa9d76c9d3fa974ae7dc95b26e9d1890e93f2",
+  "schema_version": 1,
+  "season": "season-0",
+  "seed_derivation": "sha256(cns-hub:season-0:epoch:<id>:<slug>:seed:<idx>)",
+  "seeds": [
+    1575748907,
+    1193933288,
+    1476038817,
+    1462325153,
+    1614133328,
+    1257738502,
+    1371452336,
+    1496957219
+  ],
+  "swarm_slug": "swarmcns-arena/cross-seam-rescue-s0",
+  "title": "Season 0 Epoch E11 \u2014 cross-seam-rescue-s0"
+}

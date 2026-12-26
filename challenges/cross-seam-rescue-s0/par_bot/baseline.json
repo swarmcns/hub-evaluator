@@ -1,0 +1,6 @@
+{
+  "bot_id": "par-uncoordinated-loop",
+  "bugs_fixed": ["CS-01", "CS-02", "CS-05", "CS-06", "CS-09", "CS-10"],
+  "estimated_cost_usd": 6.1,
+  "score": 6
+}

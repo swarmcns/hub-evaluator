@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# Trusted-main publisher for pre-baked Lean 4 + Mathlib .olean Docker image.
+# Emits immutable SHA-256 digest (ghcr.io/swarmcns/hub-eval-lean@sha256:...)
+# so PR evaluations NEVER rebuild Mathlib from source.
+
+name: Build Pre-Baked Lean Mathlib Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docker/lean-mathlib/**"
+      - ".github/workflows/build-lean-image.yml"
+  workflow_dispatch:
+    inputs:
+      lean_toolchain:
+        description: "Lean toolchain tag (e.g. leanprover/lean4:v4.16.0)"
+        required: false
+        default: "leanprover/lean4:v4.16.0"
+        type: string
+      mathlib_rev:
+        description: "Mathlib git tag or commit SHA"
+        required: false
+        default: "v4.16.0"
+        type: string
+      lean4checker_rev:
+        description: "lean4checker git tag or commit SHA"
+        required: false
+        default: "v4.16.0"
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: build-lean-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-lean-image:
+    name: Build & Publish Read-Only Lean Cache Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE_NAME: ghcr.io/swarmcns/hub-eval-lean
+      LEAN_TOOLCHAIN: ${{ inputs.lean_toolchain || 'leanprover/lean4:v4.16.0' }}
+      MATHLIB_REV: ${{ inputs.mathlib_rev || 'v4.16.0' }}
+      LEAN4CHECKER_REV: ${{ inputs.lean4checker_rev || 'v4.16.0' }}
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Build and push pre-baked Mathlib image
+        id: build_push
+        run: |
+          set -euo pipefail
+          SAFE_TC="$(printf '%s' "${LEAN_TOOLCHAIN}" | tr '/:' '--')"
+          SAFE_ML="$(printf '%s' "${MATHLIB_REV}" | tr '/:' '--')"
+          TAG="${IMAGE_NAME}:${SAFE_TC}-${SAFE_ML}"
+          docker build \
+            --file docker/lean-mathlib/Dockerfile \
+            --build-arg "LEAN_TOOLCHAIN=${LEAN_TOOLCHAIN}" \
+            --build-arg "MATHLIB_REV=${MATHLIB_REV}" \
+            --build-arg "LEAN4CHECKER_REV=${LEAN4CHECKER_REV}" \
+            --tag "${TAG}" \
+            --tag "${IMAGE_NAME}:sha-${GITHUB_SHA}" \
+            docker/lean-mathlib
+          docker push "${TAG}"
+          docker push "${IMAGE_NAME}:sha-${GITHUB_SHA}"
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${TAG}" | awk -F@ '{print $2}')"
+          if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "ERROR: Invalid emitted image digest: ${DIGEST}" >&2
+            exit 1
+          fi
+          echo "image_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "image_digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "pinned_ref=${IMAGE_NAME}@${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf '{\n  "image": "%s",\n  "tag": "%s",\n  "digest": "%s",\n  "pinned_ref": "%s@%s",\n  "lean_toolchain": "%s",\n  "mathlib_rev": "%s",\n  "source_sha": "%s"\n}\n' \
+            "${IMAGE_NAME}" "${TAG}" "${DIGEST}" "${IMAGE_NAME}" "${DIGEST}" \
+            "${LEAN_TOOLCHAIN}" "${MATHLIB_REV}" "${GITHUB_SHA}" \
+            > "${RUNNER_TEMP}/lean-image-digest.json"
+          echo "Published digest-pinned image: ${IMAGE_NAME}@${DIGEST}"
+
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build_push.outputs.image_digest }}
+          push-to-registry: true
+
+      - name: Upload emitted digest metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lean-image-digest
+          path: ${{ runner.temp }}/lean-image-digest.json
+          retention-days: 1

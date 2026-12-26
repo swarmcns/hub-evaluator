@@ -1,0 +1,43 @@
+schema_version: 1
+hub_opt_in: true
+slug: "swarmcns-arena/cross-seam-rescue-s0"
+title: "The 10-Bug Cross-Seam Rescue Race"
+summary: "Fix 10 subtle cross-seam bugs across API, SQLite, async worker, and JS client with 180 blind tests and zero protected-path escapes."
+mode: duel
+status: active
+editorial_lane: frontier_curated
+continuous_frontier: false
+min_cns_version: "2.9.0"
+tags:
+  - duel
+  - bug-hunt
+  - cross-seam
+  - season-0
+join_policy:
+  access: open_fork_pr
+  accepting_contributors: true
+  auto_eval_fork_prs: true
+  auto_merge_mode: pr_eval_only
+  require_cns_proof: false
+  max_diff_files: 20
+  max_diff_lines: 1500
+evaluator:
+  kind: github_action
+  verification_oracle: deterministic_sandbox
+  provisional_window_days: 0
+  workflow: ".github/workflows/evaluate-pr.yml"
+  metric_name: bugs_fixed
+  metric_direction: maximize
+  deterministic_seed: true
+  holdout_protected: true
+  replay_artifact: false
+  runner_metered: true
+  compute_profile: cpu_standard
+weight_classes:
+  - open
+  - efficiency
+  - bot_bracket
+cred_policy:
+  award_on:
+    - duel_podium
+  require_telemetry_disclosure: true
