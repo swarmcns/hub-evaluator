@@ -51,9 +51,11 @@ from runners.bot_tournament import (  # noqa: E402
 )
 from runners.bot_tournament.engine import BotFaultError  # noqa: E402
 from runners.bot_tournament.sandbox import (  # noqa: E402
+    DockerBotTransport,
     InMemoryBotTransport,
     parse_cgroup_cpu_stat_usec,
 )
+from runners.bot_tournament.engine import REASON_SANDBOX_ERROR  # noqa: E402
 
 CHALLENGE_ROOT = REPO_ROOT / "challenges" / "swarm-wars-ctf"
 PAR_GREEDY = CHALLENGE_ROOT / "par_bots" / "greedy"
@@ -330,6 +332,249 @@ def test_crash_bot_forfeits_cleanly(tmp_path: Path) -> None:
     res = run_isolated_match(BotSpec(1, crasher), BotSpec(-1, PAR_GREEDY), seed=9, max_turns=5)
     assert res.winner == WINNER_TEAM_B
     assert res.reason_code == REASON_CRASH
+
+
+class _FakeDockerProc:
+    def __init__(self, *, preloaded_stdout: bytes = b"") -> None:
+        in_r, in_w = os.pipe()
+        out_r, out_w = os.pipe()
+        self._in_r = in_r
+        self._out_w = out_w
+        self.stdin = os.fdopen(in_w, "wb", buffering=0)
+        self.stdout = os.fdopen(out_r, "rb", buffering=0)
+        self.killed = False
+        self.returncode: int | None = None
+        if preloaded_stdout:
+            os.write(self._out_w, preloaded_stdout)
+
+    def push_stdout(self, data: bytes) -> None:
+        os.write(self._out_w, data)
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.returncode if self.returncode is not None else 0
+
+    def close_pipes(self) -> None:
+        for fd in (self._in_r, self._out_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def test_docker_start_fails_closed_when_pause_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import runners.bot_tournament.sandbox as sandbox_mod
+
+    bot_dir = _write_temp_bot(tmp_path, "dbot", "print('[0,0]')\n")
+    calls: list[list[str]] = []
+    fake_proc = _FakeDockerProc()
+
+    def fake_run(argv, **kwargs):
+        cmd = list(argv)
+        calls.append(cmd)
+        if len(cmd) >= 2 and cmd[1] == "pause":
+            return subprocess.CompletedProcess(cmd, returncode=1, stdout=b"", stderr=b"")
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(sandbox_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox_mod.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    monkeypatch.setattr(sandbox_mod.time, "sleep", lambda _s: None)
+
+    try:
+        with pytest.raises(BotFaultError) as exc_info:
+            DockerBotTransport(BotSpec(1, bot_dir))
+        assert exc_info.value.reason_code == REASON_SANDBOX_ERROR
+        assert any(c[1] == "pause" for c in calls if len(c) >= 2)
+        assert any(c[1:3] == ["rm", "-f"] for c in calls)
+        assert fake_proc.killed is True
+    finally:
+        fake_proc.close_pipes()
+
+    # Transient pause failure during container boot recovers cleanly once running
+    calls.clear()
+    pause_attempts = 0
+    retry_proc = _FakeDockerProc()
+
+    def fake_run_retry(argv, **kwargs):
+        nonlocal pause_attempts
+        cmd = list(argv)
+        calls.append(cmd)
+        if len(cmd) >= 2 and cmd[1] == "pause":
+            pause_attempts += 1
+            rc = 1 if pause_attempts < 3 else 0
+            return subprocess.CompletedProcess(cmd, returncode=rc, stdout=b"", stderr=b"")
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(sandbox_mod.subprocess, "run", fake_run_retry)
+    monkeypatch.setattr(sandbox_mod.subprocess, "Popen", lambda *a, **kw: retry_proc)
+    transport = DockerBotTransport(BotSpec(2, bot_dir))
+    try:
+        assert transport._paused is True
+        assert pause_attempts == 3
+    finally:
+        transport.close()
+        retry_proc.close_pipes()
+
+
+def test_docker_step_enforces_cgroup_turn_and_match_cpu_and_wall_watchdog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import runners.bot_tournament.sandbox as sandbox_mod
+
+    bot_dir = _write_temp_bot(tmp_path, "dbot_cpu", "print('[0,0]')\n")
+
+    def _make_transport(
+        clock: ClockConfig,
+        stat_reader,
+        *,
+        preloaded: bytes = b"",
+    ) -> tuple[DockerBotTransport, _FakeDockerProc, list[str]]:
+        events: list[str] = []
+        proc = _FakeDockerProc(preloaded_stdout=preloaded)
+
+        def fake_run(argv, **kwargs):
+            cmd = list(argv)
+            if len(cmd) >= 2:
+                events.append(cmd[1])
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout=b"", stderr=b"")
+
+        monkeypatch.setattr(sandbox_mod.subprocess, "run", fake_run)
+        monkeypatch.setattr(sandbox_mod.subprocess, "Popen", lambda *a, **kw: proc)
+        tr = DockerBotTransport(
+            BotSpec(1, bot_dir),
+            clock=clock,
+            cgroup_stat_reader=lambda name: (events.append("stat"), stat_reader(name))[1],
+        )
+        events.clear()
+        return tr, proc, events
+
+    # 1. Per-turn CPU limit enforced from cgroup cpu.stat (even when wall time < 10ms)
+    readings_turn = iter(["usage_usec 10000\nuser_usec 8000\n", "usage_usec 70000\nuser_usec 65000\n"])
+    tr, proc, events = _make_transport(
+        ClockConfig(cpu_per_turn_ms=50, cpu_per_match_ms=5000, wall_timeout_ms=500, startup_timeout_ms=1500),
+        lambda _name: next(readings_turn),
+    )
+    try:
+        proc.push_stdout(b"[0,0]\n")
+        assert tr.step("[]") == "[0,0]"
+        assert tr.cpu_time_us == 10000
+        # cgroup stat must be sampled before docker pause (while container is unpaused)
+        assert events == ["unpause", "stat", "pause"]
+        proc.push_stdout(b"[0,0]\n")
+        with pytest.raises(BotFaultError) as exc_info:
+            tr.step("[]")
+        assert exc_info.value.reason_code == REASON_TIMEOUT_CPU
+        assert str(exc_info.value) == "cpu_turn_exceeded"
+        assert tr.cpu_time_us == 70000
+    finally:
+        tr.close()
+        proc.close_pipes()
+
+    # 2. Cumulative match CPU limit enforced across turns under per-turn limit
+    readings_match = iter(
+        [
+            "usage_usec 25000\n",
+            "usage_usec 50000\n",
+            "usage_usec 75000\n",
+        ]
+    )
+    tr, proc, _ = _make_transport(
+        ClockConfig(cpu_per_turn_ms=50, cpu_per_match_ms=60, wall_timeout_ms=500, startup_timeout_ms=1500),
+        lambda _name: next(readings_match),
+    )
+    try:
+        proc.push_stdout(b"[0,0]\n")
+        assert tr.step("[]") == "[0,0]"
+        proc.push_stdout(b"[0,0]\n")
+        assert tr.step("[]") == "[0,0]"
+        proc.push_stdout(b"[0,0]\n")
+        with pytest.raises(BotFaultError) as exc_info:
+            tr.step("[]")
+        assert exc_info.value.reason_code == REASON_TIMEOUT_CPU
+        assert str(exc_info.value) == "cpu_match_exceeded"
+        assert tr.cpu_time_us == 75000
+    finally:
+        tr.close()
+        proc.close_pipes()
+
+    # 3. Wall-clock deadlock watchdog triggers on turn 1 when container produces no output
+    tr, proc, _ = _make_transport(
+        ClockConfig(cpu_per_turn_ms=100, cpu_per_match_ms=5000, wall_timeout_ms=100, startup_timeout_ms=300),
+        lambda _name: "usage_usec 1000\n",
+    )
+    try:
+        proc.push_stdout(b"[0,0]\n")
+        assert tr.step("[]") == "[0,0]"
+        with pytest.raises(BotFaultError) as exc_info:
+            tr.step("[]")
+        assert exc_info.value.reason_code == REASON_TIMEOUT_WALL
+    finally:
+        tr.close()
+        proc.close_pipes()
+
+    # 4. Falls back to active wall duration when cgroup stat is unavailable
+    tr, proc, _ = _make_transport(
+        ClockConfig(cpu_per_turn_ms=500, cpu_per_match_ms=5000, wall_timeout_ms=500, startup_timeout_ms=1500),
+        lambda _name: None,
+    )
+    try:
+        proc.push_stdout(b"[0,0]\n")
+        assert tr.step("[]") == "[0,0]"
+        assert tr.cpu_time_us >= 0
+    finally:
+        tr.close()
+        proc.close_pipes()
+
+
+def test_local_subprocess_cumulative_cpu_enforced_for_fast_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import runners.bot_tournament.sandbox as sandbox_mod
+
+    fast_bot = _write_temp_bot(
+        tmp_path,
+        "fastbot",
+        """
+        import sys
+        sys.stdin.readline()
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            sys.stdout.write("[0,0]\\n")
+            sys.stdout.flush()
+        """,
+    )
+    cpu_counter = {"us": 0}
+
+    def fake_read_cpu(_pid: int) -> int:
+        cpu_counter["us"] += 15_000
+        return cpu_counter["us"]
+
+    monkeypatch.setattr(sandbox_mod, "_read_process_cpu_us", fake_read_cpu)
+    clock = ClockConfig(cpu_per_turn_ms=100, cpu_per_match_ms=50, wall_timeout_ms=500, startup_timeout_ms=1500)
+    tr = LocalSubprocessBotTransport(BotSpec(1, fast_bot), clock=clock)
+    try:
+        tr.send_init("[1,0,13,9,10,1,4,11,4,0]")
+        assert tr.step("[]") == "[0,0]"
+        assert tr.step("[]") == "[0,0]"
+        assert tr.step("[]") == "[0,0]"
+        with pytest.raises(BotFaultError) as exc_info:
+            tr.step("[]")
+        assert exc_info.value.reason_code == REASON_TIMEOUT_CPU
+        assert str(exc_info.value) == "cpu_match_exceeded"
+        assert tr.cpu_time_us == 60_000
+    finally:
+        tr.close()
 
 
 # ---------------------------------------------------------------------------

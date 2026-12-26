@@ -471,27 +471,27 @@ class LocalSubprocessBotTransport:
             self._pause()
 
         self._turn_index += 1
-        # Sample live CPU usage when active turn time is non-trivial.
+        # Sample live CPU usage unconditionally on every turn so fast (<20ms/turn)
+        # or multi-threaded bots cannot bypass cumulative match CPU limits.
         # Fall back to active SIGCONT->SIGSTOP duration if OS CPU counters
         # (/proc or ps) are unavailable in a restricted sandbox.
-        if turn_wall_us >= min(self.clock.cpu_per_turn_ms * 500, 20_000):
-            sampled = _read_process_cpu_us(self._proc.pid)
-            if sampled is not None:
-                prev = self._last_cpu_us
-                self._last_cpu_us = max(prev, sampled)
-                turn_cpu_us = self._last_cpu_us - prev
-                cum_cpu_us = self._last_cpu_us
-            else:
-                turn_cpu_us = turn_wall_us
-                cum_cpu_us = self._active_wall_us
-            # On turn 0 allow interpreter boot overhead unless wildly excessive (>4x)
-            turn_limit_us = self.clock.cpu_per_turn_ms * 1000
-            if self._turn_index == 1:
-                turn_limit_us = max(turn_limit_us * 4, turn_limit_us)
-            if turn_cpu_us > turn_limit_us:
-                raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_turn_exceeded")
-            if cum_cpu_us > self.clock.cpu_per_match_ms * 1000:
-                raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_match_exceeded")
+        sampled = _read_process_cpu_us(self._proc.pid)
+        if sampled is not None:
+            prev = self._last_cpu_us
+            self._last_cpu_us = max(prev, sampled)
+            turn_cpu_us = self._last_cpu_us - prev
+            cum_cpu_us = self._last_cpu_us
+        else:
+            turn_cpu_us = turn_wall_us
+            cum_cpu_us = self._active_wall_us
+        # On turn 0 allow interpreter boot overhead unless wildly excessive (>4x)
+        turn_limit_us = self.clock.cpu_per_turn_ms * 1000
+        if self._turn_index == 1:
+            turn_limit_us = max(turn_limit_us * 4, turn_limit_us)
+        if turn_cpu_us > turn_limit_us:
+            raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_turn_exceeded")
+        if cum_cpu_us > self.clock.cpu_per_match_ms * 1000:
+            raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_match_exceeded")
         return response
 
     def close(self) -> None:
@@ -538,25 +538,36 @@ class DockerBotTransport:
         spec: BotSpec,
         clock: ClockConfig | None = None,
         docker_config: DockerConfig | None = None,
+        *,
+        cgroup_stat_reader: Callable[[str], str | None] | None = None,
     ) -> None:
         self.spec = spec
         self.clock = clock or ClockConfig()
         self.docker_config = docker_config or DockerConfig()
+        self._cgroup_stat_reader = cgroup_stat_reader
         self.container_name = f"cns-bot-{spec.bot_id}-{uuid.uuid4().hex[:12]}"
         self._proc: subprocess.Popen[bytes] | None = None
         self._paused: bool = False
         self._closed: bool = False
         self._turn_index: int = 0
+        self._last_cpu_us: int = 0
+        self._active_wall_us: int = 0
         self._cpu_us: int = 0
         self._start()
 
-    def _run_docker(self, args: Sequence[str], *, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    def _run_docker(
+        self,
+        args: Sequence[str],
+        *,
+        check: bool = True,
+        timeout: float = 10.0,
+    ) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [self.docker_config.docker_bin, *args],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=check,
-            timeout=10.0,
+            timeout=timeout,
         )
 
     def _start(self) -> None:
@@ -584,7 +595,7 @@ class DockerBotTransport:
             )
             if self._proc.stdout is not None:
                 os.set_blocking(self._proc.stdout.fileno(), False)
-            self._pause()
+            self._pause(strict=True, retries=10, retry_delay_s=0.05)
         except Exception as exc:
             self.close()
             raise BotFaultError(REASON_SANDBOX_ERROR, "docker_start_failed") from exc
@@ -593,21 +604,76 @@ class DockerBotTransport:
     def cpu_time_us(self) -> int:
         return self._cpu_us
 
-    def _pause(self) -> None:
-        if not self._paused and not self._closed:
+    def _read_cgroup_cpu_us(self) -> int | None:
+        """Read container cgroup v2 CPU usage in microseconds via ``cpu.stat``."""
+        if self._cgroup_stat_reader is not None:
+            raw = self._cgroup_stat_reader(self.container_name)
+            if not raw or not isinstance(raw, str):
+                return None
+        else:
+            if self._paused or self._closed:
+                return None
             try:
-                self._run_docker(["pause", self.container_name], check=False)
-                self._paused = True
+                res = self._run_docker(
+                    ["exec", self.container_name, "cat", "/sys/fs/cgroup/cpu.stat"],
+                    check=False,
+                    timeout=1.0,
+                )
             except Exception:
-                pass
+                return None
+            if res.returncode != 0:
+                return None
+            raw = res.stdout.decode("ascii", errors="ignore")
+
+        has_usage = any(
+            len(parts) == 2 and parts[0] == "usage_usec" and parts[1].isdigit()
+            for parts in (line.strip().split() for line in raw.splitlines())
+        )
+        if not has_usage:
+            return None
+        return parse_cgroup_cpu_stat_usec(raw)
+
+    def _pause(
+        self,
+        *,
+        strict: bool = True,
+        retries: int = 0,
+        retry_delay_s: float = 0.05,
+    ) -> None:
+        if self._paused or self._closed:
+            return
+        last_err: Exception | None = None
+        attempts = max(1, retries + 1)
+        for attempt in range(attempts):
+            if self._proc is None or self._proc.poll() is not None:
+                if strict:
+                    raise BotFaultError(REASON_SANDBOX_ERROR, "docker_container_exited")
+                return
+            try:
+                res = self._run_docker(["pause", self.container_name], check=True)
+                if res.returncode == 0:
+                    self._paused = True
+                    return
+                last_err = RuntimeError(f"docker pause exited {res.returncode}")
+            except Exception as exc:
+                last_err = exc
+            if attempt + 1 < attempts:
+                time.sleep(retry_delay_s)
+        if strict:
+            raise BotFaultError(REASON_SANDBOX_ERROR, "docker_pause_failed") from last_err
 
     def _resume(self) -> None:
-        if self._paused and not self._closed:
-            try:
-                self._run_docker(["unpause", self.container_name], check=False)
-                self._paused = False
-            except Exception:
-                pass
+        if not self._paused or self._closed:
+            return
+        try:
+            res = self._run_docker(["unpause", self.container_name], check=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"docker unpause exited {res.returncode}")
+            self._paused = False
+        except BotFaultError:
+            raise
+        except Exception as exc:
+            raise BotFaultError(REASON_SANDBOX_ERROR, "docker_unpause_failed") from exc
 
     def _write_line(self, line: str) -> None:
         if self._proc is None or self._proc.stdin is None or self._proc.poll() is not None:
@@ -620,10 +686,14 @@ class DockerBotTransport:
 
     def send_init(self, line: str) -> None:
         self._resume()
+        try_failed = False
         try:
             self._write_line(line)
+        except BaseException:
+            try_failed = True
+            raise
         finally:
-            self._pause()
+            self._pause(strict=not try_failed)
 
     def step(self, line: str) -> str:
         if self._proc is None or self._proc.stdout is None or self._proc.poll() is not None:
@@ -636,17 +706,42 @@ class DockerBotTransport:
             else self.clock.wall_timeout_ms
         )
         deadline_ns = start_ns + timeout_ms * 1_000_000
+        sampled: int | None = None
+        turn_wall_us = 0
+        try_failed = False
         try:
             self._write_line(line)
             response = _read_bounded_line(self._proc.stdout.fileno(), deadline_ns)
+            sampled = self._read_cgroup_cpu_us()
+        except BaseException:
+            try_failed = True
+            raise
         finally:
             end_ns = time.monotonic_ns()
-            turn_us = max(0, (end_ns - start_ns) // 1000)
-            self._cpu_us += turn_us
-            self._pause()
+            turn_wall_us = max(0, (end_ns - start_ns) // 1000)
+            self._active_wall_us += turn_wall_us
+            if try_failed:
+                self._cpu_us += turn_wall_us
+            self._pause(strict=not try_failed)
 
         self._turn_index += 1
-        if self._cpu_us > self.clock.cpu_per_match_ms * 1000:
+        if sampled is not None:
+            prev = self._last_cpu_us
+            self._last_cpu_us = max(prev, sampled)
+            turn_cpu_us = self._last_cpu_us - prev
+            cum_cpu_us = max(self._cpu_us, self._last_cpu_us)
+        else:
+            turn_cpu_us = turn_wall_us
+            cum_cpu_us = self._cpu_us + turn_wall_us
+        self._cpu_us = max(self._cpu_us, cum_cpu_us)
+
+        # On turn 0 allow interpreter boot overhead unless wildly excessive (>4x)
+        turn_limit_us = self.clock.cpu_per_turn_ms * 1000
+        if self._turn_index == 1:
+            turn_limit_us = max(turn_limit_us * 4, turn_limit_us)
+        if turn_cpu_us > turn_limit_us:
+            raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_turn_exceeded")
+        if cum_cpu_us > self.clock.cpu_per_match_ms * 1000:
             raise BotFaultError(REASON_TIMEOUT_CPU, "cpu_match_exceeded")
         return response
 
