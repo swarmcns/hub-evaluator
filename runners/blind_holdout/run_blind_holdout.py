@@ -191,6 +191,33 @@ def derive_blind_seeds(
     return seeds
 
 
+def derive_blind_seed_digests(
+    season_salt: str | bytes,
+    swarm_id: str,
+    commit_sha: str,
+    *,
+    count: int = MIN_EMPIRICAL_SEEDS,
+) -> list[dict[str, Any]]:
+    """Return ``[{"idx": i, "digest": <64-hex>}, ...]`` matching Hub ``verifyBlindReseedDigests``."""
+    if isinstance(count, bool) or not isinstance(count, int) or count < MIN_EMPIRICAL_SEEDS:
+        raise HoldoutValidationError(
+            f"empirical_repro requires K >= {MIN_EMPIRICAL_SEEDS} blind seeds (got {count!r})"
+        )
+    salt_bytes = season_salt.encode("utf-8") if isinstance(season_salt, str) else bytes(season_salt)
+    if not salt_bytes:
+        raise HoldoutValidationError("season_salt must be non-empty")
+    if not swarm_id or "||" in swarm_id:
+        raise HoldoutValidationError(f"Invalid swarm_id: {swarm_id!r}")
+    if not commit_sha or "||" in commit_sha:
+        raise HoldoutValidationError(f"Invalid commit_sha: {commit_sha!r}")
+
+    out: list[dict[str, Any]] = []
+    for idx in range(count):
+        msg = f"{swarm_id}||{commit_sha}||{idx}".encode("utf-8")
+        out.append({"idx": idx, "digest": hmac.new(salt_bytes, msg, hashlib.sha256).hexdigest()})
+    return out
+
+
 def compute_lcb_score(values: Sequence[float], *, z: float = 1.96) -> dict[str, float]:
     """Compute mean, sample std, and Lower Confidence Bound (``mean - z * std / sqrt(n)``)."""
     if len(values) < MIN_EMPIRICAL_SEEDS:
@@ -570,8 +597,14 @@ def build_eval_payload(
     provisional_window_days: int = 0,
     wall_clock_s: float = 0.0,
     seeds: Sequence[int] = (),
+    reseed_digests: Sequence[dict[str, Any]] | None = None,
     lcb_stats: dict[str, float] | None = None,
     canary: dict[str, Any] | None = None,
+    compute_profile: str = "cpu_standard",
+    panel_blinded: bool = False,
+    skeptic_families: Sequence[str] = (),
+    writer_model_family: str = "",
+    artifact_size_mib: float | None = None,
     stdout_meta: dict[str, Any] | None = None,
     reason: str = "ok",
 ) -> dict[str, Any]:
@@ -602,6 +635,27 @@ def build_eval_payload(
             "reason": reason,
         },
     }
+    if eff_oracle == "empirical_repro":
+        lcb_val = (
+            float(lcb_stats["lcb"])
+            if isinstance(lcb_stats, dict) and isinstance(lcb_stats.get("lcb"), (int, float))
+            else float(metric_value)
+        )
+        emp: dict[str, Any] = {
+            "blind_reseed_count": len(reseed_digests) if reseed_digests else len(seeds),
+            "lcb_score": round(lcb_val, 6),
+            "compute_profile": compute_profile if compute_profile in ("cpu_micro", "cpu_standard", "external_artifact_eval") else "cpu_standard",
+            "label_shuffle_canary_passed": bool(canary.get("ok")) if isinstance(canary, dict) else False,
+            "panel_blinded": bool(panel_blinded),
+            "skeptic_families": [str(f).strip().lower() for f in skeptic_families if str(f).strip()],
+        }
+        if reseed_digests:
+            emp["reseed_digests"] = list(reseed_digests)
+        if writer_model_family.strip():
+            emp["writer_model_family"] = writer_model_family.strip().lower()
+        if artifact_size_mib is not None:
+            emp["artifact_size_mib"] = float(artifact_size_mib)
+        payload["empirical_audit"] = emp
     return payload
 
 
@@ -617,6 +671,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--holdout-cmd", default="", help="Explicit holdout executable command string")
     parser.add_argument("--submission-dir", default="", help="Directory containing submission source")
     parser.add_argument("--timeout-s", type=float, default=120.0, help="Subprocess timeout in seconds")
+    parser.add_argument("--compute-profile", default="cpu_standard", choices=("cpu_micro", "cpu_standard", "external_artifact_eval"))
+    parser.add_argument("--panel-blinded", action="store_true", help="Mark blinded Skeptic panel verified")
+    parser.add_argument("--skeptic-families", default="", help="Comma-separated blinded Skeptic model families")
+    parser.add_argument("--writer-model-family", default="", help="Optional writer model family for exclusion check")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
 
@@ -627,7 +685,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not salt:
         salt = "offline-dry-run-salt"
 
-    seeds = derive_blind_seeds(salt, args.swarm_id, args.commit_sha, count=max(MIN_EMPIRICAL_SEEDS, args.seed_count))
+    seed_count = max(MIN_EMPIRICAL_SEEDS, args.seed_count)
+    seeds = derive_blind_seeds(salt, args.swarm_id, args.commit_sha, count=seed_count)
+    reseed_digests = derive_blind_seed_digests(salt, args.swarm_id, args.commit_sha, count=seed_count)
     outcome = execute_holdout_suite(
         holdout_dir=Path(args.holdout_dir) if args.holdout_dir else None,
         holdout_cmd=args.holdout_cmd or None,
@@ -635,6 +695,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         seeds=seeds,
         timeout_s=args.timeout_s,
     )
+    skeptic_fams = [f.strip() for f in args.skeptic_families.split(",") if f.strip()]
     payload = build_eval_payload(
         oracle=args.oracle,
         metric_name=outcome["metric_name"],
@@ -643,8 +704,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         passed=outcome["passed"],
         wall_clock_s=outcome["wall_clock_s"],
         seeds=seeds,
+        reseed_digests=reseed_digests,
         lcb_stats=outcome["lcb_stats"],
         canary=outcome["canary"],
+        compute_profile=args.compute_profile,
+        panel_blinded=args.panel_blinded,
+        skeptic_families=skeptic_fams,
+        writer_model_family=args.writer_model_family,
         stdout_meta=outcome["stdout_meta"],
         reason=outcome["reason"],
     )

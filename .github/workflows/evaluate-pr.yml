@@ -88,6 +88,10 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      hub_staging_key:
+        description: "Optional X-Hub-Staging-Key for Wave 3.5 Private Sim Lab (forwarded ONLY to stage2_report; stage1_eval stays strictly zero-secret)"
+        required: false
     outputs:
       eval_artifact_name:
         description: "Uploaded Stage 1 evaluation artifact name"
@@ -349,4 +353,5 @@ jobs:
           auto-merge-mode: ${{ inputs.auto_merge_mode }}
           author-slot-prefix: ${{ inputs.author_slot_prefix }}
           eval-artifact-name: cns-hub-eval
+          staging-key: ${{ secrets.hub_staging_key }}
           dry-run: ${{ inputs.dry_run && 'true' || 'false' }}

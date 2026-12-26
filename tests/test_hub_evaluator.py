@@ -652,3 +652,67 @@ def test_par_bot_baseline_evaluators_execute_cleanly() -> None:
     d3 = json.loads(p3.stdout)
     assert d3["checks"]["under_64kb"] is True
     assert d3["auto_score_of_60"] == 60.0
+
+
+def test_cross_seam_oracle_audits_and_stage2_staging_key(tmp_path: Path) -> None:
+    """Verify R2-1 (lean_audit & empirical_audit schema) and R2-2 (stage2-only hub_staging_key)."""
+    import yaml
+    from runners.blind_holdout import run_blind_holdout
+    from runners.lean_oracle import run_lean_oracle
+
+    # 1. Lean oracle emits locked_statement_sha256 and axioms inside lean_audit
+    chal = tmp_path / "lean_chal"
+    chal.mkdir()
+    stmt = chal / "ChallengeStatement.lean"
+    stmt.write_text("theorem demo : True := by trivial\n", encoding="utf-8")
+    harness = chal / "VerifyHarness.lean"
+    harness.write_text("import ChallengeStatement\n#print axioms demo\n", encoding="utf-8")
+    stmt_sha = hashlib.sha256(stmt.read_bytes()).hexdigest()
+    res = run_lean_oracle.evaluate_lean_submission(
+        base_dir=chal,
+        submission_dir=chal,
+        expected_hashes={"ChallengeStatement.lean": stmt_sha},
+        run_lake=False,
+    )
+    la = res["lean_audit"]
+    assert la["locked_statement_sha256"] == stmt_sha
+    assert isinstance(la["axioms"], list)
+
+    # 2. Blind holdout emits empirical_audit with HMAC reseed_digests matching Hub oracles.ts
+    digests = run_blind_holdout.derive_blind_seed_digests("salt-x", "sw-emp", "a" * 40, count=3)
+    assert len(digests) == 3
+    assert digests[0]["idx"] == 0 and len(digests[0]["digest"]) == 64
+    emp_payload = run_blind_holdout.build_eval_payload(
+        oracle="empirical_repro",
+        metric_name="accuracy",
+        metric_value=0.91,
+        passed=True,
+        seeds=[1, 2, 3],
+        reseed_digests=digests,
+        lcb_stats={"n": 3.0, "mean": 0.91, "std": 0.01, "lcb": 0.898},
+        canary={"ok": True, "canary_score": 0.49},
+        compute_profile="cpu_standard",
+        panel_blinded=True,
+        skeptic_families=["claude", "gpt"],
+        writer_model_family="gemini",
+    )
+    ea = emp_payload["empirical_audit"]
+    assert ea["blind_reseed_count"] == 3
+    assert ea["reseed_digests"] == digests
+    assert ea["lcb_score"] == 0.898
+    assert ea["compute_profile"] == "cpu_standard"
+    assert ea["label_shuffle_canary_passed"] is True
+    assert ea["panel_blinded"] is True
+    assert ea["skeptic_families"] == ["claude", "gpt"]
+    assert ea["writer_model_family"] == "gemini"
+
+    # 3. evaluate-pr.yml declares optional hub_staging_key secret and passes it ONLY in stage2_report
+    wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "evaluate-pr.yml").read_text(encoding="utf-8"))
+    wf_on = wf.get("on") or wf.get(True)
+    secrets_cfg = wf_on["workflow_call"]["secrets"]
+    assert "hub_staging_key" in secrets_cfg
+    assert secrets_cfg["hub_staging_key"]["required"] is False
+    stage1_txt = json.dumps(wf["jobs"]["stage1_eval"])
+    assert "hub_staging_key" not in stage1_txt
+    report_step = next(s for s in wf["jobs"]["stage2_report"]["steps"] if s.get("id") == "report")
+    assert report_step["with"]["staging-key"] == "${{ secrets.hub_staging_key }}"

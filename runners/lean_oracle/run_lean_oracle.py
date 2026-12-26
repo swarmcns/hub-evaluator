@@ -796,6 +796,8 @@ def evaluate_lean_submission(
             "metaprog_clean": metaprog_clean,
             "non_vacuity_linked": non_vacuity_ok,
             "standard_axioms_only": standard_axioms_only,
+            "locked_statement_sha256": actual_hashes.get("ChallengeStatement.lean", ""),
+            "axioms": list(collected_axioms),
         },
         "lean_oracle_details": {
             "static_ok": static_ok,
