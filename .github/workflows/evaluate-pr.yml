@@ -356,7 +356,7 @@ jobs:
 
       - name: Submit via SHA-pinned actions/cns-hub-report
         id: report
-        uses: swarmcns/swarmcns/actions/cns-hub-report@de6b41cbef212e3c726ebe67d0227d27fcd8c569 # pinned-main
+        uses: swarmcns/swarmcns/actions/cns-hub-report@ad82b47f10167b1e0baf15d8fa07ef304b2b8a80 # pinned-main
         with:
           mode: run
           hub-url: ${{ inputs.hub_url }}
