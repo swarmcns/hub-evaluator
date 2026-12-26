@@ -660,14 +660,11 @@ def test_cross_seam_oracle_audits_and_stage2_staging_key(tmp_path: Path) -> None
     from runners.blind_holdout import run_blind_holdout
     from runners.lean_oracle import run_lean_oracle
 
-    # 1. Lean oracle emits locked_statement_sha256 and axioms inside lean_audit
+    # 1. Lean oracle emits locked_statement_sha256 and flattened axioms inside lean_audit
     chal = tmp_path / "lean_chal"
     chal.mkdir()
-    stmt = chal / "ChallengeStatement.lean"
-    stmt.write_text("theorem demo : True := by trivial\n", encoding="utf-8")
-    harness = chal / "VerifyHarness.lean"
-    harness.write_text("import ChallengeStatement\n#print axioms demo\n", encoding="utf-8")
-    stmt_sha = hashlib.sha256(stmt.read_bytes()).hexdigest()
+    _copy_lean_challenge(chal)
+    stmt_sha = hashlib.sha256((chal / "ChallengeStatement.lean").read_bytes()).hexdigest()
     res = run_lean_oracle.evaluate_lean_submission(
         base_dir=chal,
         submission_dir=chal,
@@ -677,6 +674,38 @@ def test_cross_seam_oracle_audits_and_stage2_staging_key(tmp_path: Path) -> None
     la = res["lean_audit"]
     assert la["locked_statement_sha256"] == stmt_sha
     assert isinstance(la["axioms"], list)
+
+    # 1b. Verify collected_axioms dict values (not goal keys) are flattened into lean_audit.axioms
+    orig_run = subprocess.run
+
+    def _fake_lake_run(cmd: list[str], *a: object, **kw: object) -> subprocess.CompletedProcess[str]:
+        joined = " ".join(str(c) for c in cmd)
+        if "lean4checker" in joined or "lake" in joined:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    "CNS_AXIOMS:_hub_verified_proof:propext,Classical.choice,Quot.sound\n"
+                    "CNS_AXIOMS:_hub_non_vacuous:propext\n"
+                ),
+                stderr="",
+            )
+        return orig_run(cmd, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(run_lean_oracle.subprocess, "run", _fake_lake_run)
+    monkeypatch.setattr(run_lean_oracle.shutil, "which", lambda name: f"/usr/bin/{name}")
+    try:
+        res_lake = run_lean_oracle.evaluate_lean_submission(
+            base_dir=chal,
+            submission_dir=chal,
+            run_lake=True,
+        )
+    finally:
+        monkeypatch.undo()
+    assert res_lake["lean_audit"]["axioms"] == ["Classical.choice", "Quot.sound", "propext"]
+    assert res_lake["lean_audit"]["standard_axioms_only"] is True
+    assert "_hub_verified_proof" not in res_lake["lean_audit"]["axioms"]
 
     # 2. Blind holdout emits empirical_audit with HMAC reseed_digests matching Hub oracles.ts
     digests = run_blind_holdout.derive_blind_seed_digests("salt-x", "sw-emp", "a" * 40, count=3)
