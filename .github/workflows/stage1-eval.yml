@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: Apache-2.0
+# Stage 1 reusable workflow (STRICTLY zero-secret, contents: read ONLY).
+# Invoked from pull_request workflows on Season 0 and community swarms.
+
+name: SwarmCNS Hub Stage 1 Eval
+
+on:
+  workflow_call:
+    inputs:
+      swarm_slug:
+        description: "Canonical Swarm slug (owner/repo)"
+        required: true
+        type: string
+      oracle:
+        description: "Oracle kind: lean4_kernel | deterministic_sandbox | empirical_repro | oss_catalyst | bot_tournament | pairwise_jury"
+        required: true
+        type: string
+      hub_url:
+        description: "Target SwarmCNS Hub base URL"
+        required: false
+        default: "https://hub.swarmcns.ai"
+        type: string
+      allowed_private_orgs:
+        description: "Comma-separated private org allowlist for Wave 3.5 Private Sim Lab (empty = public only)"
+        required: false
+        default: ""
+        type: string
+      lean_image_ref:
+        description: "Digest-pinned GHCR Lean/Mathlib image (ghcr.io/swarmcns/hub-eval-lean@sha256:...)"
+        required: false
+        default: ""
+        type: string
+      epoch_seed_pack:
+        description: "Deterministic epoch seed pack id (E01..E26)"
+        required: false
+        default: "E01"
+        type: string
+
+permissions: {}
+
+jobs:
+  stage1_eval:
+    name: Stage 1 — Zero-Secret Isolated Evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      SWARM_SLUG: ${{ inputs.swarm_slug }}
+      ORACLE: ${{ inputs.oracle }}
+      HUB_URL: ${{ inputs.hub_url }}
+      ALLOWED_PRIVATE_ORGS: ${{ inputs.allowed_private_orgs }}
+      EPOCH_SEED_PACK: ${{ inputs.epoch_seed_pack }}
+      LEAN_IMAGE_REF: ${{ inputs.lean_image_ref }}
+      HUB_EVALUATOR_DIR: ${{ github.workspace }}/_hub_evaluator
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Enforce github-hosted runner and private-org Sim Lab allowlist
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            echo "ERROR: Ranked Hub evaluation requires github-hosted runners (got '${RUNNER_ENVIRONMENT:-unset}')." >&2
+            exit 1
+          fi
+          REPO_OWNER="${GITHUB_REPOSITORY%%/*}"
+          VISIBILITY="${GITHUB_REPOSITORY_VISIBILITY:-public}"
+          if [ "${VISIBILITY}" != "public" ]; then
+            ALLOWED=false
+            IFS=',' read -r -a ORG_LIST <<< "${ALLOWED_PRIVATE_ORGS}"
+            for org in "${ORG_LIST[@]}"; do
+              trimmed="$(printf '%s' "${org}" | tr -d '[:space:]')"
+              if [ -n "${trimmed}" ] && [ "${trimmed}" = "${REPO_OWNER}" ]; then
+                ALLOWED=true
+                break
+              fi
+            done
+            if [ "${ALLOWED}" != "true" ]; then
+              echo "ERROR: Private repo '${GITHUB_REPOSITORY}' rejected; owner '${REPO_OWNER}' is not in allowed_private_orgs." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Checkout PR head read-only (no persisted credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Enforce preflight protected-path, file-mode, and approved_base_monotonic gate
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, subprocess, sys
+          PROTECTED = (".github/", "cns/", "eos/", "evaluator/", "holdout/", "par_bots/", "_hub_evaluator/")
+          base_ref = os.environ.get("GITHUB_BASE_REF", "")
+          diff_target = "HEAD~1..HEAD" if not base_ref else f"origin/{base_ref}...HEAD"
+          proc = subprocess.run(
+              ["git", "diff", "--raw", "--no-renames", diff_target],
+              capture_output=True, text=True, check=False,
+          )
+          if proc.returncode != 0:
+              proc = subprocess.run(
+                  ["git", "diff-tree", "--no-commit-id", "-r", "--raw", "HEAD"],
+                  capture_output=True, text=True, check=False,
+              )
+          errors = []
+          for line in proc.stdout.splitlines():
+              if not line.startswith(":"):
+                  continue
+              meta, path = line.split("\t", 1)
+              parts = meta.lstrip(":").split()
+              new_mode = parts[1] if len(parts) > 1 else ""
+              low = path.lower()
+              if any(low.startswith(p) or low == p.rstrip("/") for p in PROTECTED):
+                  errors.append(f"protected path touched: {path}")
+              if new_mode not in ("000000", "100644"):
+                  errors.append(f"non-100644 mode ({new_mode}) forbidden: {path}")
+              if path.endswith((".olean", ".ilean", ".so", ".dll", ".dylib", ".c")) or ".lake/" in path:
+                  errors.append(f"binary or lake cache artifact forbidden in PR: {path}")
+          if errors:
+              for e in errors:
+                  print(f"PREFLIGHT_ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+          print("approved_base_monotonic=true preflight_ok=true")
+          PY
+
+      - name: Checkout hub-evaluator runners and epoch seeds read-only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: swarmcns/hub-evaluator
+          ref: main
+          path: _hub_evaluator
+          fetch-depth: 1
+          sparse-checkout: |
+            runners
+            epoch_seeds
+          persist-credentials: false
+
+      - name: Run Lean 4 oracle with digest-pinned image and read-only cache mount
+        if: inputs.oracle == 'lean4_kernel'
+        run: |
+          set -euo pipefail
+          if [ -z "${LEAN_IMAGE_REF}" ]; then
+            echo "ERROR: lean4_kernel requires digest-pinned lean_image_ref (ghcr.io/swarmcns/hub-eval-lean@sha256:...)." >&2
+            exit 1
+          fi
+          if ! printf '%s' "${LEAN_IMAGE_REF}" | grep -Eq '^ghcr\.io/swarmcns/hub-eval-lean@sha256:[0-9a-f]{64}$'; then
+            echo "ERROR: lean_image_ref must be digest-pinned ghcr.io/swarmcns/hub-eval-lean@sha256:..." >&2
+            exit 1
+          fi
+          CACHE_MOUNT_ARG=""
+          if [ -d "${RUNNER_TEMP}/lean-packages-ro" ]; then
+            CACHE_MOUNT_ARG="-v ${RUNNER_TEMP}/lean-packages-ro:/workspace/.lake/packages:ro"
+          fi
+          OUT_DIR="${RUNNER_TEMP}/cns-hub-eval-out"
+          mkdir -p "${OUT_DIR}"
+          docker_args=(
+            run --rm
+            --network=none
+            --read-only
+            --cap-drop=ALL
+            --security-opt=no-new-privileges
+            --pids-limit=128
+            --memory=4g
+            --memory-swap=4g
+            --cpus=2
+            --user 65534:65534
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m
+            -e ELAN_HOME=/opt/lean-cache/elan
+            -e LAKE_HOME=/opt/lean-cache/lake
+            -e HOME=/tmp
+            -e PYTHONDONTWRITEBYTECODE=1
+            -v "${GITHUB_WORKSPACE}:/workspace:ro"
+            -v "${HUB_EVALUATOR_DIR}:/hub_evaluator:ro"
+            -v "${OUT_DIR}:/out:rw"
+          )
+          if [ -n "${CACHE_MOUNT_ARG}" ]; then
+            # shellcheck disable=SC2206
+            docker_args+=(${CACHE_MOUNT_ARG})
+          fi
+          docker "${docker_args[@]}" "${LEAN_IMAGE_REF}" \
+            python3 /hub_evaluator/runners/lean_oracle/run_lean_oracle.py \
+            --base-dir /workspace \
+            --submission-dir /workspace \
+            --image-ref "${LEAN_IMAGE_REF}" \
+            --run-lake \
+            --out /out/cns-hub-eval.json
+          cp "${OUT_DIR}/cns-hub-eval.json" "${RUNNER_TEMP}/cns-hub-eval.json"
+
+      - name: Run bot tournament engine and emit real Elo + 20s replay
+        if: inputs.oracle == 'bot_tournament'
+        run: |
+          set -euo pipefail
+          SEED_PACK_PATH="${HUB_EVALUATOR_DIR}/epoch_seeds/${EPOCH_SEED_PACK}.json"
+          python3 "${HUB_EVALUATOR_DIR}/runners/bot_tournament/run_tournament.py" \
+            --repo-dir "${GITHUB_WORKSPACE}" \
+            --seed-pack "${SEED_PACK_PATH}" \
+            --swarm-id "${SWARM_SLUG}" \
+            --hub-url "${HUB_URL}" \
+            --mode subprocess \
+            --replay-out "${RUNNER_TEMP}/replay.json" \
+            --out "${RUNNER_TEMP}/cns-hub-eval.json"
+
+      - name: Run challenge evaluator or blind holdout sandbox oracle
+        if: inputs.oracle == 'deterministic_sandbox' || inputs.oracle == 'empirical_repro' || inputs.oracle == 'pairwise_jury' || inputs.oracle == 'oss_catalyst'
+        run: |
+          set -euo pipefail
+          SEED_PACK_PATH="${HUB_EVALUATOR_DIR}/epoch_seeds/${EPOCH_SEED_PACK}.json"
+          python3 "${HUB_EVALUATOR_DIR}/runners/blind_holdout/run_challenge_eval.py" \
+            --oracle "${ORACLE}" \
+            --repo-dir "${GITHUB_WORKSPACE}" \
+            --swarm-id "${SWARM_SLUG}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --seed-pack "${SEED_PACK_PATH}" \
+            --hub-url "${HUB_URL}" \
+            --out "${RUNNER_TEMP}/cns-hub-eval.json"
+
+      - name: Attach PR number metadata to Stage 1 eval artifact
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cns-hub-eval.json"
+          data = json.loads(p.read_text(encoding="utf-8"))
+          pr_raw = os.environ.get("PR_NUMBER", "").strip()
+          if pr_raw.isdigit() and int(pr_raw) > 0:
+              data["pr_number"] = int(pr_raw)
+          p.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload bounded Stage 1 eval artifact (1-day retention)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cns-hub-eval
+          path: ${{ runner.temp }}/cns-hub-eval.json
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload bot tournament replay artifact (1-day retention)
+        if: inputs.oracle == 'bot_tournament'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cns-hub-replay
+          path: ${{ runner.temp }}/replay.json
+          retention-days: 1
+          if-no-files-found: error

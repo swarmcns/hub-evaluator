@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+# Stage 2 reusable workflow (trusted workflow_run on default branch ONLY).
+# Downloads Stage 1 artifact, builds canonical PRIV-06-scrubbed attestation,
+# signs Sigstore provenance via actions/attest-build-provenance, and POSTs
+# with GitHub OIDC JWT to SwarmCNS Hub.
+
+name: SwarmCNS Hub Stage 2 Report
+
+on:
+  workflow_call:
+    inputs:
+      swarm_slug:
+        description: "Canonical Swarm slug (owner/repo)"
+        required: true
+        type: string
+      triggering_run_id:
+        description: "Stage 1 workflow_run.id"
+        required: true
+        type: string
+      hub_url:
+        description: "Target SwarmCNS Hub base URL"
+        required: false
+        default: "https://hub.swarmcns.ai"
+        type: string
+      oidc_audience:
+        description: "Optional OIDC audience override (defaults to hub_url origin)"
+        required: false
+        default: ""
+        type: string
+      auto_merge_mode:
+        description: "none | pr_eval_only | author_slot_dir | lean_oracle | skeptic_verified"
+        required: false
+        default: "pr_eval_only"
+        type: string
+      author_slot_prefix:
+        description: "Immutable contributor slot prefix for author_slot_dir mode"
+        required: false
+        default: "bots/u"
+        type: string
+      stage1_workflow_path:
+        description: "Repo-relative Stage 1 pull_request workflow path"
+        required: false
+        default: ".github/workflows/cns-hub-eval.yml"
+        type: string
+      expected_stage1_workflow_sha:
+        description: "Optional 40-char pinned blob SHA of the Stage 1 workflow on default branch"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Validate and emit attestation without network POST or merge"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      hub_staging_key:
+        description: "Optional X-Hub-Staging-Key for Wave 3.5 Private Sim Lab"
+        required: false
+    outputs:
+      attestation_sha256:
+        description: "SHA-256 hex digest of attested payload"
+        value: ${{ jobs.stage2_report.outputs.attestation_sha256 }}
+
+permissions: {}
+
+jobs:
+  stage2_report:
+    name: Stage 2 — Attested OIDC Handoff (cns-hub-report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      actions: read
+      pull-requests: read
+    outputs:
+      attestation_sha256: ${{ steps.report.outputs.attestation-sha256 }}
+    env:
+      TRIGGERING_RUN_ID: ${{ inputs.triggering_run_id }}
+    steps:
+      - name: Enforce github-hosted runner lock and numeric triggering_run_id
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            echo "ERROR: Stage 2 reporting requires github-hosted runners." >&2
+            exit 1
+          fi
+          if ! printf '%s' "${TRIGGERING_RUN_ID}" | grep -Eq '^[0-9]+$'; then
+            echo "ERROR: stage2 requires numeric triggering_run_id from workflow_run.id." >&2
+            exit 1
+          fi
+
+      - name: Submit via SHA-pinned actions/cns-hub-report
+        id: report
+        uses: swarmcns/swarmcns/actions/cns-hub-report@ad82b47f10167b1e0baf15d8fa07ef304b2b8a80 # pinned-main
+        with:
+          mode: run
+          hub-url: ${{ inputs.hub_url }}
+          oidc-audience: ${{ inputs.oidc_audience }}
+          swarm-slug: ${{ inputs.swarm_slug }}
+          stage1-workflow-path: ${{ inputs.stage1_workflow_path }}
+          expected-stage1-workflow-sha: ${{ inputs.expected_stage1_workflow_sha }}
+          auto-merge-mode: ${{ inputs.auto_merge_mode }}
+          author-slot-prefix: ${{ inputs.author_slot_prefix }}
+          eval-artifact-name: cns-hub-eval
+          staging-key: ${{ secrets.hub_staging_key }}
+          dry-run: ${{ inputs.dry_run && 'true' || 'false' }}
