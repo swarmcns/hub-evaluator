@@ -100,6 +100,10 @@ on:
         description: "SHA-256 hex digest of attested payload"
         value: ${{ jobs.stage2_report.outputs.attestation_sha256 }}
 
+concurrency:
+  group: eval-${{ inputs.stage }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || (github.event.workflow_run.head_repository.full_name && format('{0}:{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch)) || inputs.triggering_run_id || github.run_id }}
+  cancel-in-progress: true
+
 permissions: {}
 
 jobs:
@@ -119,6 +123,7 @@ jobs:
       EPOCH_SEED_PACK: ${{ inputs.epoch_seed_pack }}
       LEAN_IMAGE_REF: ${{ inputs.lean_image_ref }}
       HUB_EVALUATOR_DIR: ${{ github.workspace }}/_hub_evaluator
+      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       - name: Enforce github-hosted runner and private-org Sim Lab allowlist
         run: |
@@ -200,7 +205,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: swarmcns/hub-evaluator
-          ref: main
+          ref: abe242a9ce1e20d0cb7c7c4cc744c280985f01e1 # pinned-v1.0.0+
           path: _hub_evaluator
           fetch-depth: 1
           sparse-checkout: |
@@ -292,6 +297,19 @@ jobs:
             --seed-pack "${SEED_PACK_PATH}" \
             --hub-url "${HUB_URL}" \
             --out "${RUNNER_TEMP}/cns-hub-eval.json"
+
+      - name: Attach PR number metadata to Stage 1 eval artifact
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cns-hub-eval.json"
+          data = json.loads(p.read_text(encoding="utf-8"))
+          pr_raw = os.environ.get("PR_NUMBER", "").strip()
+          if pr_raw.isdigit() and int(pr_raw) > 0:
+              data["pr_number"] = int(pr_raw)
+          p.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
 
       - name: Upload bounded Stage 1 eval artifact (1-day retention)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

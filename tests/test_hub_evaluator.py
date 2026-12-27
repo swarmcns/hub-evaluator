@@ -517,6 +517,61 @@ def test_workflows_and_dockerfile_security_lint() -> None:
         checkout_count = text.count("uses: actions/checkout@")
         assert text.count("persist-credentials: false") >= checkout_count, wf.name
 
+    # Stage-namespaced concurrency cancellation & immutable SHA checkout pinning (Wave 1 PR-storm hardening)
+    import yaml
+
+    expected_group_prefixes = {
+        "stage1-eval.yml": "eval-stage1-",
+        "stage2-report.yml": "eval-stage2-",
+        "evaluate-pr.yml": "eval-${{ inputs.stage }}-",
+    }
+    sha40_re = re.compile(r"^[0-9a-f]{40}$")
+    for wf_name, expected_prefix in expected_group_prefixes.items():
+        wf_path = wf_dir / wf_name
+        wf_text = wf_path.read_text(encoding="utf-8")
+        wf_data = yaml.safe_load(wf_text)
+        conc = wf_data.get("concurrency")
+        assert isinstance(conc, dict), f"Missing concurrency block in {wf_name}"
+        assert conc.get("cancel-in-progress") is True, f"Expected cancel-in-progress: true in {wf_name}"
+        group = str(conc.get("group", ""))
+        assert group.startswith(expected_prefix), (
+            f"Expected {expected_prefix!r} concurrency group in {wf_name}, got {group!r}"
+        )
+        assert "github.event.pull_request.number" in group, f"Missing pull_request.number in {wf_name} group: {group!r}"
+        assert "github.run_id" in group, f"Missing github.run_id fallback in {wf_name} group: {group!r}"
+        if wf_name in ("stage2-report.yml", "evaluate-pr.yml"):
+            pr_idx = group.index("github.event.workflow_run.pull_requests[0].number")
+            fork_idx = group.index(
+                "github.event.workflow_run.head_repository.full_name && "
+                "format('{0}:{1}', github.event.workflow_run.head_repository.full_name, "
+                "github.event.workflow_run.head_branch)"
+            )
+            trig_idx = group.index("inputs.triggering_run_id")
+            run_idx = group.index("github.run_id")
+            assert pr_idx < fork_idx < trig_idx < run_idx, f"Bad fallback order in {wf_name}: {group!r}"
+
+    for wf_name in ("stage1-eval.yml", "evaluate-pr.yml"):
+        wf_path = wf_dir / wf_name
+        wf_text = wf_path.read_text(encoding="utf-8")
+        assert re.search(r"^\s*ref:\s*main\b", wf_text, re.MULTILINE) is None, f"Mutable ref: main in {wf_name}"
+        wf_data = yaml.safe_load(wf_text)
+        checked_refs = 0
+        for job in wf_data.get("jobs", {}).values():
+            for step in job.get("steps", []):
+                step_with = step.get("with") or {}
+                if step_with.get("repository") == "swarmcns/hub-evaluator":
+                    ref = str(step_with.get("ref", ""))
+                    assert sha40_re.fullmatch(ref), f"Unpinned hub-evaluator ref in {wf_name}: {ref!r}"
+                    checked_refs += 1
+        assert checked_refs >= 1, f"Expected swarmcns/hub-evaluator checkout step in {wf_name}"
+        s1_job = wf_data["jobs"]["stage1_eval"]
+        assert s1_job["env"].get("PR_NUMBER") == "${{ github.event.pull_request.number }}", wf_name
+        step_names = [s.get("name", "") for s in s1_job["steps"]]
+        assert "Attach PR number metadata to Stage 1 eval artifact" in step_names, wf_name
+        assert step_names.index("Attach PR number metadata to Stage 1 eval artifact") < step_names.index(
+            "Upload bounded Stage 1 eval artifact (1-day retention)"
+        ), wf_name
+
     eval_wf = (wf_dir / "evaluate-pr.yml").read_text(encoding="utf-8")
     for mins in timeout_re.findall(eval_wf):
         assert int(mins) <= 10, f"evaluate-pr.yml job timeout > 10m: {mins}"
