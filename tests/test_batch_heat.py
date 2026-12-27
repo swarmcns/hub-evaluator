@@ -1,0 +1,432 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Comprehensive tests for Tier-1 batched PR heat manifests & Merkle envelopes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from runners.batch_heat import (  # noqa: E402
+    BATCH_HEAT_KIND,
+    LEAF_DOMAIN_PREFIX,
+    MAX_HEAT_BATCH_SIZE,
+    NODE_DOMAIN_PREFIX,
+    SCHEMA_VERSION,
+    BatchHeatEntry,
+    BatchHeatError,
+    build_batch_heat_envelope,
+    canonical_json_bytes,
+    compute_merkle_tree,
+    hash_leaf,
+    hash_node,
+    verify_batch_heat_envelope,
+    verify_merkle_proof,
+)
+
+
+def _sha1(seed: int) -> str:
+    return hashlib.sha1(f"commit:{seed}".encode("ascii")).hexdigest()
+
+
+def _sha256(label: str) -> str:
+    return hashlib.sha256(label.encode("utf-8")).hexdigest()
+
+
+def _make_entry(
+    pr_number: int,
+    *,
+    commit_seed: int | None = None,
+    submission_id: str | None = None,
+    eval_mode: str = "full_bracket",
+    passed: bool = True,
+    metric_value: int | float = 1200,
+    replay_sha256: str | None = None,
+) -> dict[str, object]:
+    cseed = pr_number if commit_seed is None else commit_seed
+    return {
+        "pr_number": pr_number,
+        "commit_sha": _sha1(cseed),
+        "author_github_id": 10000 + pr_number,
+        "submission_id": submission_id or f"sub_pr{pr_number}",
+        "eval_sha256": _sha256(f"eval:{pr_number}:{cseed}"),
+        "metric_value": metric_value,
+        "passed": passed,
+        "weight_class": "bot_bracket",
+        "eval_mode": eval_mode,
+        "replay_sha256": replay_sha256,
+    }
+
+
+def test_deterministic_sorting_regardless_of_input_order() -> None:
+    e1 = _make_entry(10, commit_seed=1, submission_id="sub_a")
+    e2 = _make_entry(2, commit_seed=2, submission_id="sub_b")
+    e3 = _make_entry(2, commit_seed=3, submission_id="sub_c")
+    e4 = _make_entry(5, commit_seed=4, replay_sha256=_sha256("replay:5"))
+
+    env_a = build_batch_heat_envelope(
+        swarm_slug="swarmcns/swarm-wars-ctf",
+        heat_id="heat-2026-01",
+        epoch_pack_id="E01",
+        entries=[e1, e2, e3, e4],
+    )
+    env_b = build_batch_heat_envelope(
+        swarm_slug="swarmcns/swarm-wars-ctf",
+        heat_id="heat-2026-01",
+        epoch_pack_id="E01",
+        entries=[e4, e3, e1, e2],
+    )
+
+    assert env_a == env_b
+    assert env_a["schema_version"] == SCHEMA_VERSION
+    assert env_a["kind"] == BATCH_HEAT_KIND
+    assert env_a["entry_count"] == 4
+    expected_order = sorted(
+        [(e["pr_number"], e["commit_sha"], e["submission_id"]) for e in (e1, e2, e3, e4)]
+    )
+    actual_order = [
+        (e["pr_number"], e["commit_sha"], e["submission_id"]) for e in env_a["entries"]
+    ]
+    assert actual_order == expected_order
+
+    ok, errs = verify_batch_heat_envelope(env_a)
+    assert ok is True
+    assert errs == []
+
+
+@pytest.mark.parametrize("leaf_count", [1, 2, 3, 7, 64])
+def test_merkle_envelope_and_proofs_for_multiple_batch_sizes(leaf_count: int) -> None:
+    entries = [
+        _make_entry(
+            i + 1,
+            metric_value=1000 + i * 1.5,
+            eval_mode="full_bracket",
+            replay_sha256=_sha256(f"rep:{i}") if i % 3 == 0 else None,
+        )
+        for i in range(leaf_count)
+    ]
+    env = build_batch_heat_envelope(
+        swarm_slug="swarmcns/swarm-wars-ctf",
+        heat_id=f"heat-n{leaf_count}",
+        epoch_pack_id="E02",
+        entries=entries,
+    )
+    assert env["entry_count"] == leaf_count
+    assert len(env["proofs"]) == leaf_count
+    ok, errs = verify_batch_heat_envelope(env)
+    assert ok is True, errs
+
+    for idx, proof_rec in enumerate(env["proofs"]):
+        assert proof_rec["index"] == idx
+        assert verify_merkle_proof(
+            proof_rec["leaf_hash"],
+            proof_rec["proof"],
+            env["merkle_root"],
+        )
+        # Wrong root or wrong leaf must fail
+        assert not verify_merkle_proof(proof_rec["leaf_hash"], proof_rec["proof"], _sha256("wrong"))
+        assert not verify_merkle_proof(_sha256("forged"), proof_rec["proof"], env["merkle_root"])
+
+
+def test_odd_node_promotion_prevents_duplicate_tail_collision() -> None:
+    ha = hash_leaf(_make_entry(1))
+    hb = hash_leaf(_make_entry(2))
+    hc = hash_leaf(_make_entry(3))
+
+    root_3, proofs_3 = compute_merkle_tree([ha, hb, hc])
+    root_4, _ = compute_merkle_tree([ha, hb, hc, hc])
+    assert root_3 != root_4
+    assert root_3 == hash_node(hash_node(ha, hb), hc)
+    assert root_4 == hash_node(hash_node(ha, hb), hash_node(hc, hc))
+    assert len(proofs_3[2]) == 1
+    assert verify_merkle_proof(hc, proofs_3[2], root_3)
+
+
+def test_second_preimage_domain_separation() -> None:
+    # A leaf whose canonical JSON happens to equal raw concatenated bytes still gets 0x00 vs 0x01 prefix
+    left = _sha256("left")
+    right = _sha256("right")
+    node_digest = hash_node(left, right)
+    assert node_digest == hashlib.sha256(
+        NODE_DOMAIN_PREFIX + bytes.fromhex(left) + bytes.fromhex(right)
+    ).hexdigest()
+
+    entry = _make_entry(42)
+    leaf_digest = hash_leaf(entry)
+    assert leaf_digest == hashlib.sha256(
+        LEAF_DOMAIN_PREFIX + canonical_json_bytes(entry)
+    ).hexdigest()
+
+    # Treating a raw node preimage directly as leaf payload cannot collide across domain prefixes
+    raw_node_as_leaf = hashlib.sha256(
+        LEAF_DOMAIN_PREFIX + bytes.fromhex(left) + bytes.fromhex(right)
+    ).hexdigest()
+    assert raw_node_as_leaf != node_digest
+
+    # Proof verification rejects invalid step shapes and non-hex strings
+    assert not verify_merkle_proof("not-hex", [], node_digest)
+    assert not verify_merkle_proof(left, [{"position": "up", "hash": right}], node_digest)
+    assert not verify_merkle_proof(left, [{"position": "right", "hash": "bad"}], node_digest)
+    assert not verify_merkle_proof(left, [{"position": "right", "hash": right, "extra": 1}], node_digest)
+
+
+def test_duplicate_and_batch_size_rejections() -> None:
+    dup_a = _make_entry(7, commit_seed=99, submission_id="sub_1")
+    dup_b = _make_entry(7, commit_seed=99, submission_id="sub_2")
+    with pytest.raises(BatchHeatError, match="duplicate"):
+        build_batch_heat_envelope(
+            swarm_slug="swarmcns/demo",
+            heat_id="h1",
+            epoch_pack_id="E01",
+            entries=[dup_a, dup_b],
+        )
+
+    # Duplicate submission_id rejected even across distinct PRs/commits
+    dup_sub_a = _make_entry(11, commit_seed=11, submission_id="same_sub")
+    dup_sub_b = _make_entry(12, commit_seed=12, submission_id="same_sub")
+    with pytest.raises(BatchHeatError, match="duplicate submission_id"):
+        build_batch_heat_envelope(
+            swarm_slug="swarmcns/demo",
+            heat_id="h1",
+            epoch_pack_id="E01",
+            entries=[dup_sub_a, dup_sub_b],
+        )
+
+    # fast_gate rejected in ranked batch_heat_attestation envelopes
+    with pytest.raises(BatchHeatError, match="full_bracket"):
+        build_batch_heat_envelope(
+            swarm_slug="swarmcns/demo",
+            heat_id="h1",
+            epoch_pack_id="E01",
+            entries=[_make_entry(13, eval_mode="fast_gate")],
+        )
+
+    # Invalid swarm_slug values (traversal '..', ':', extra slashes) rejected
+    for bad_slug in ("../evil", "swarmcns/../evil", "swarmcns:demo", "a/b/c", "/leading"):
+        with pytest.raises(BatchHeatError, match="swarm_slug"):
+            build_batch_heat_envelope(
+                swarm_slug=bad_slug,
+                heat_id="h1",
+                epoch_pack_id="E01",
+                entries=[_make_entry(14)],
+            )
+
+    with pytest.raises(BatchHeatError, match="outside allowed bounds"):
+        build_batch_heat_envelope(
+            swarm_slug="swarmcns/demo",
+            heat_id="h1",
+            epoch_pack_id="E01",
+            entries=[],
+        )
+
+    too_many = [_make_entry(i + 1) for i in range(MAX_HEAT_BATCH_SIZE + 1)]
+    with pytest.raises(BatchHeatError, match="outside allowed bounds"):
+        build_batch_heat_envelope(
+            swarm_slug="swarmcns/demo",
+            heat_id="h1",
+            epoch_pack_id="E01",
+            entries=too_many,
+        )
+
+
+def test_invalid_entry_schema_rejections() -> None:
+    bad_mutations = [
+        ("pr_number", 0),
+        ("pr_number", True),
+        ("commit_sha", "abc123"),
+        ("author_github_id", -1),
+        ("author_github_id", False),
+        ("submission_id", "bad id with spaces"),
+        ("eval_sha256", "not-a-sha256"),
+        ("metric_value", True),
+        ("metric_value", float("nan")),
+        ("metric_value", float("inf")),
+        ("passed", "yes"),
+        ("weight_class", ""),
+        ("eval_mode", "unranked_bogus"),
+        ("replay_sha256", "deadbeef"),
+    ]
+    for field, bad_val in bad_mutations:
+        entry = _make_entry(1)
+        entry[field] = bad_val
+        with pytest.raises(BatchHeatError):
+            BatchHeatEntry.from_mapping(entry)
+
+    # Unexpected and missing keys rejected
+    extra = _make_entry(1)
+    extra["unexpected"] = 123
+    with pytest.raises(BatchHeatError, match="unexpected keys"):
+        BatchHeatEntry.from_mapping(extra)
+
+    missing = _make_entry(1)
+    del missing["eval_sha256"]
+    with pytest.raises(BatchHeatError, match="missing required keys"):
+        BatchHeatEntry.from_mapping(missing)
+
+
+def test_tamper_detection_in_verify_batch_heat_envelope() -> None:
+    env = build_batch_heat_envelope(
+        swarm_slug="swarmcns/swarm-wars-ctf",
+        heat_id="heat-tamper",
+        epoch_pack_id="E03",
+        entries=[_make_entry(1), _make_entry(2), _make_entry(3)],
+    )
+
+    # 1. Tamper metric_value
+    t1 = json.loads(json.dumps(env))
+    t1["entries"][0]["metric_value"] = 9999
+    ok, errs = verify_batch_heat_envelope(t1)
+    assert not ok and any("merkle_root mismatch" in e for e in errs)
+
+    # 2. Tamper heat_id (caught by manifest_sha256)
+    t2 = json.loads(json.dumps(env))
+    t2["heat_id"] = "heat-forged"
+    ok, errs = verify_batch_heat_envelope(t2)
+    assert not ok and any("manifest_sha256 mismatch" in e for e in errs)
+
+    # 3. Swap entry order (caught by strict sorting + root/proof mismatch)
+    t3 = json.loads(json.dumps(env))
+    t3["entries"][0], t3["entries"][1] = t3["entries"][1], t3["entries"][0]
+    ok, errs = verify_batch_heat_envelope(t3)
+    assert not ok and any("strictly sorted" in e for e in errs)
+
+    # 4. Tamper proof sibling hash
+    t4 = json.loads(json.dumps(env))
+    t4["proofs"][0]["proof"][0]["hash"] = _sha256("tampered-sibling")
+    ok, errs = verify_batch_heat_envelope(t4)
+    assert not ok and any("proof path" in e for e in errs)
+
+    # 5. Tamper commit_sha casing (non-canonical form rejected)
+    t5 = json.loads(json.dumps(env))
+    t5["entries"][0]["commit_sha"] = t5["entries"][0]["commit_sha"].upper()
+    ok, errs = verify_batch_heat_envelope(t5)
+    assert not ok and any("canonical form" in e for e in errs)
+
+    # 6. Tamper eval_mode to fast_gate rejected in ranked batch envelope
+    t6 = json.loads(json.dumps(env))
+    t6["entries"][0]["eval_mode"] = "fast_gate"
+    ok, errs = verify_batch_heat_envelope(t6)
+    assert not ok and any("full_bracket" in e for e in errs)
+
+    # 7. Duplicate submission_id inside tampered envelope rejected
+    t7 = json.loads(json.dumps(env))
+    t7["entries"][1]["submission_id"] = t7["entries"][0]["submission_id"]
+    ok, errs = verify_batch_heat_envelope(t7)
+    assert not ok and any("duplicate submission_id" in e for e in errs)
+
+    # 8. Unnormalized integral float / -0.0 inside serialized envelope rejected
+    t8 = json.loads(json.dumps(env))
+    t8["entries"][0]["metric_value"] = float(t8["entries"][0]["metric_value"])
+    ok, errs = verify_batch_heat_envelope(t8)
+    assert not ok and any("canonical form" in e for e in errs)
+
+    # 9. Invalid swarm_slug rejected in verify_batch_heat_envelope
+    t9 = json.loads(json.dumps(env))
+    t9["swarm_slug"] = "swarmcns/../evil"
+    ok, errs = verify_batch_heat_envelope(t9)
+    assert not ok and any("swarm_slug" in e for e in errs)
+
+
+def test_jcs_metric_normalization_integral_float_and_negative_zero() -> None:
+    e_int = _make_entry(1, metric_value=1000)
+    e_flt = _make_entry(1, metric_value=1000.0)
+    entry_int = BatchHeatEntry.from_mapping(e_int)
+    entry_flt = BatchHeatEntry.from_mapping(e_flt)
+    assert type(entry_int.metric_value) is int
+    assert type(entry_flt.metric_value) is int
+    assert entry_int.metric_value == 1000
+    assert entry_flt.metric_value == 1000
+    assert hash_leaf(entry_int) == hash_leaf(entry_flt)
+
+    e_zero = _make_entry(2, metric_value=0)
+    e_neg_zero = _make_entry(2, metric_value=-0.0)
+    entry_zero = BatchHeatEntry.from_mapping(e_zero)
+    entry_neg_zero = BatchHeatEntry.from_mapping(e_neg_zero)
+    assert type(entry_neg_zero.metric_value) is int
+    assert entry_neg_zero.metric_value == 0
+    assert hash_leaf(entry_zero) == hash_leaf(entry_neg_zero)
+
+    env = build_batch_heat_envelope(
+        swarm_slug="swarmcns/swarm-wars-ctf",
+        heat_id="heat-jcs",
+        epoch_pack_id="E01",
+        entries=[e_flt, e_neg_zero],
+    )
+    assert type(env["entries"][0]["metric_value"]) is int
+    assert type(env["entries"][1]["metric_value"]) is int
+    ok, errs = verify_batch_heat_envelope(env)
+    assert ok is True, errs
+
+
+def test_cli_round_trip_and_error_exit(tmp_path: Path) -> None:
+    manifest_script = REPO_ROOT / "runners" / "batch_heat" / "manifest.py"
+    inputs_file = tmp_path / "inputs.json"
+    out_file = tmp_path / "envelope.json"
+    entries = [_make_entry(15), _make_entry(3), _make_entry(9)]
+    inputs_file.write_text(json.dumps(entries), encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(manifest_script),
+            "--swarm-slug",
+            "swarmcns/swarm-wars-ctf",
+            "--heat-id",
+            "heat-cli-01",
+            "--epoch-pack",
+            "E01",
+            "--inputs",
+            str(inputs_file),
+            "--out",
+            str(out_file),
+            "--verify",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"CLI failed: {proc.stdout}\n{proc.stderr}"
+    assert "batch_heat_ok=true" in proc.stdout
+    assert "verified=true" in proc.stdout
+
+    env = json.loads(out_file.read_text(encoding="utf-8"))
+    assert env["entry_count"] == 3
+    assert [e["pr_number"] for e in env["entries"]] == [3, 9, 15]
+    ok, errs = verify_batch_heat_envelope(env)
+    assert ok is True, errs
+
+    # Duplicate input rejected with exit code 1
+    bad_inputs = tmp_path / "dup.json"
+    bad_inputs.write_text(
+        json.dumps([_make_entry(4, commit_seed=1, submission_id="a"), _make_entry(4, commit_seed=1, submission_id="b")]),
+        encoding="utf-8",
+    )
+    bad_proc = subprocess.run(
+        [
+            sys.executable,
+            str(manifest_script),
+            "--swarm-slug",
+            "swarmcns/swarm-wars-ctf",
+            "--heat-id",
+            "heat-cli-bad",
+            "--epoch-pack",
+            "E01",
+            "--inputs",
+            str(bad_inputs),
+            "--out",
+            str(tmp_path / "bad_env.json"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode == 1
+    assert "BATCH_HEAT_ERROR" in bad_proc.stderr

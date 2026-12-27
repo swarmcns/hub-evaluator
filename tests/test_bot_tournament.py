@@ -738,3 +738,64 @@ def test_sample_replay_fixture_and_viewer_hygiene() -> None:
     assert "#0F1B2D" in css
     assert "#E2553F" in css
     assert "beat" in js
+
+
+def test_run_tournament_eval_fast_gate_single_anchor_smoke(tmp_path: Path) -> None:
+    import subprocess
+    from runners.bot_tournament.engine import assert_replay_numeric_and_bounded
+    from runners.bot_tournament.run_tournament import FAST_GATE_MAX_TURNS, run_tournament_eval
+
+    seed_pack = REPO_ROOT / "epoch_seeds" / "E01.json"
+    eval_payload, replay, replay_bytes, replay_sha = run_tournament_eval(
+        repo_dir=CHALLENGE_ROOT,
+        seed_pack_path=seed_pack,
+        swarm_id="swarmcns/swarm-wars-ctf",
+        mode="subprocess",
+        fast_gate=True,
+    )
+    assert eval_payload["eval_mode"] == "fast_gate"
+    assert eval_payload["ranked_eligible"] is False
+    assert eval_payload["passed"] is True
+    assert eval_payload["replay_sha256"] == replay_sha
+    summary = eval_payload["tournament_summary"]
+    assert summary["eval_mode"] == "fast_gate"
+    assert summary["ranked_eligible"] is False
+    assert summary["matches_played"] == 1
+    assert summary["wins"] + summary["draws"] + summary["losses"] == 1
+    # Replay remains strictly numeric and bounded
+    raw_len, gz_len = assert_replay_numeric_and_bounded(replay)
+    assert raw_len == len(replay_bytes)
+    assert gz_len > 0
+    assert replay["frames"][-1][0] <= FAST_GATE_MAX_TURNS
+
+    # CLI --fast-gate flag round-trip
+    out_file = tmp_path / "fast-eval.json"
+    replay_file = tmp_path / "fast-replay.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "runners" / "bot_tournament" / "run_tournament.py"),
+            "--repo-dir",
+            str(CHALLENGE_ROOT),
+            "--seed-pack",
+            str(seed_pack),
+            "--swarm-id",
+            "swarmcns/swarm-wars-ctf",
+            "--fast-gate",
+            "--replay-out",
+            str(replay_file),
+            "--out",
+            str(out_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"CLI --fast-gate failed: {proc.stdout}\n{proc.stderr}"
+    assert "eval_mode=fast_gate" in proc.stdout
+    assert "ranked_eligible=false" in proc.stdout
+    cli_doc = json.loads(out_file.read_text(encoding="utf-8"))
+    assert cli_doc["eval_mode"] == "fast_gate"
+    assert cli_doc["ranked_eligible"] is False
+    assert cli_doc["tournament_summary"]["matches_played"] == 1
+    assert replay_file.is_file()
