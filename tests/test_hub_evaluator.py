@@ -539,6 +539,8 @@ def test_workflows_and_dockerfile_security_lint() -> None:
         )
         assert "github.event.pull_request.number" in group, f"Missing pull_request.number in {wf_name} group: {group!r}"
         assert "github.run_id" in group, f"Missing github.run_id fallback in {wf_name} group: {group!r}"
+        if wf_name in ("stage1-eval.yml", "evaluate-pr.yml"):
+            assert "inputs.eval_mode" in group, f"Missing inputs.eval_mode in {wf_name} concurrency group: {group!r}"
         if wf_name in ("stage2-report.yml", "evaluate-pr.yml"):
             pr_idx = group.index("github.event.workflow_run.pull_requests[0].number")
             fork_idx = group.index(
@@ -550,11 +552,31 @@ def test_workflows_and_dockerfile_security_lint() -> None:
             run_idx = group.index("github.run_id")
             assert pr_idx < fork_idx < trig_idx < run_idx, f"Bad fallback order in {wf_name}: {group!r}"
 
+    expected_hub_eval_sha = "8d5e5f6d75bac83c8f973033e667054fc4f9ac79"
+    # Verify the pinned commit actually contains --fast-gate in run_tournament.py
+    pinned_runner = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show", f"{expected_hub_eval_sha}:runners/bot_tournament/run_tournament.py"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--fast-gate" in pinned_runner.stdout, (
+        f"Pinned hub-evaluator ref {expected_hub_eval_sha} is missing --fast-gate in run_tournament.py"
+    )
     for wf_name in ("stage1-eval.yml", "evaluate-pr.yml"):
         wf_path = wf_dir / wf_name
         wf_text = wf_path.read_text(encoding="utf-8")
         assert re.search(r"^\s*ref:\s*main\b", wf_text, re.MULTILINE) is None, f"Mutable ref: main in {wf_name}"
+        assert f"ref: {expected_hub_eval_sha} # pinned-v1.1.0-runners" in wf_text, (
+            f"Expected v1.1.0-runners SHA pin comment in {wf_name}"
+        )
         wf_data = yaml.safe_load(wf_text)
+        wf_on = wf_data.get("on") or wf_data.get(True)
+        eval_mode_input = wf_on["workflow_call"]["inputs"]["eval_mode"]
+        assert eval_mode_input["required"] is False, wf_name
+        assert eval_mode_input["default"] == "full_bracket", wf_name
+        assert eval_mode_input["type"] == "string", wf_name
+        assert "fast_gate" in eval_mode_input["description"], wf_name
         checked_refs = 0
         for job in wf_data.get("jobs", {}).values():
             for step in job.get("steps", []):
@@ -562,15 +584,57 @@ def test_workflows_and_dockerfile_security_lint() -> None:
                 if step_with.get("repository") == "swarmcns/hub-evaluator":
                     ref = str(step_with.get("ref", ""))
                     assert sha40_re.fullmatch(ref), f"Unpinned hub-evaluator ref in {wf_name}: {ref!r}"
+                    assert ref == expected_hub_eval_sha, f"Stale hub-evaluator ref in {wf_name}: {ref!r}"
                     checked_refs += 1
         assert checked_refs >= 1, f"Expected swarmcns/hub-evaluator checkout step in {wf_name}"
         s1_job = wf_data["jobs"]["stage1_eval"]
         assert s1_job["env"].get("PR_NUMBER") == "${{ github.event.pull_request.number }}", wf_name
+        assert s1_job["env"].get("EVAL_MODE") == "${{ inputs.eval_mode }}", wf_name
         step_names = [s.get("name", "") for s in s1_job["steps"]]
         assert "Attach PR number metadata to Stage 1 eval artifact" in step_names, wf_name
+        assert "Run Lean 4 fast-gate static syntax and lock checks" in step_names, wf_name
+        assert "Run blind holdout and challenge fast-gate static preflight checks" in step_names, wf_name
+        assert "--fast-gate" in wf_text, wf_name
+        assert 'eval_mode": "fast_gate"' in wf_text or "eval_mode = os.environ.get" in wf_text, wf_name
+        assert "except (SyntaxError, UnicodeDecodeError, ValueError)" in wf_text, wf_name
+        assert "cns-hub-eval-fast-gate" in wf_text, wf_name
+        assert "cns-hub-replay-fast-gate" in wf_text, wf_name
         assert step_names.index("Attach PR number metadata to Stage 1 eval artifact") < step_names.index(
             "Upload bounded Stage 1 eval artifact (1-day retention)"
         ), wf_name
+
+    # Stage 2 workflows must fail closed on fast_gate / ranked_eligible=false artifacts
+    s2_eval_wf = yaml.safe_load((wf_dir / "stage2-report.yml").read_text(encoding="utf-8"))
+    s2_steps = s2_eval_wf["jobs"]["stage2_report"]["steps"]
+    s2_step_names = [s.get("name", "") for s in s2_steps]
+    assert "Download Stage 1 evaluation artifact" in s2_step_names
+    assert "Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff" in s2_step_names
+    assert s2_step_names.index("Download Stage 1 evaluation artifact") < s2_step_names.index(
+        "Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff"
+    ) < s2_step_names.index("Submit via SHA-pinned actions/cns-hub-report")
+    s2_dl_step = next(s for s in s2_steps if s.get("name") == "Download Stage 1 evaluation artifact")
+    assert s2_dl_step["with"]["name"] == "cns-hub-eval"
+    assert s2_dl_step["with"]["run-id"] == "${{ inputs.triggering_run_id }}"
+    s2_gate_step = next(
+        s for s in s2_steps if s.get("name") == "Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff"
+    )
+    assert 'data.get("eval_mode") == "fast_gate"' in s2_gate_step["run"]
+    assert 'data.get("ranked_eligible") is False' in s2_gate_step["run"]
+
+    pr_wf_data = yaml.safe_load((wf_dir / "evaluate-pr.yml").read_text(encoding="utf-8"))
+    pr_on = pr_wf_data.get("on") or pr_wf_data.get(True)
+    assert pr_on["workflow_call"]["outputs"]["eval_artifact_name"]["value"] == (
+        "${{ jobs.stage1_eval.outputs.eval_artifact_name }}"
+    )
+    assert pr_wf_data["jobs"]["stage1_eval"]["outputs"]["eval_artifact_name"] == (
+        "${{ steps.attach_pr.outputs.eval_artifact_name }}"
+    )
+    pr_s2_steps = pr_wf_data["jobs"]["stage2_report"]["steps"]
+    pr_s2_names = [s.get("name", "") for s in pr_s2_steps]
+    assert "Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff" in pr_s2_names
+    assert pr_s2_names.index("Download Stage 1 evaluation artifact") < pr_s2_names.index(
+        "Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff"
+    ) < pr_s2_names.index("Attest Stage 1 eval payload provenance")
 
     eval_wf = (wf_dir / "evaluate-pr.yml").read_text(encoding="utf-8")
     for mins in timeout_re.findall(eval_wf):
@@ -585,7 +649,7 @@ def test_workflows_and_dockerfile_security_lint() -> None:
     # Stage-1 default, Stage-2 always() + triggering_run_id + run-id download
     assert 'default: "stage1"' in eval_wf
     assert "triggering_run_id:" in eval_wf
-    assert "always() && (inputs.stage == 'stage2' || (inputs.stage == 'full' && needs.stage1_eval.result == 'success'))" in eval_wf
+    assert "always() && inputs.eval_mode != 'fast_gate' && (inputs.stage == 'stage2' || (inputs.stage == 'full' && needs.stage1_eval.result == 'success'))" in eval_wf
     assert "run-id: ${{ inputs.stage == 'stage2' && inputs.triggering_run_id || '' }}" in eval_wf
     # Lean 4 kernel execution runs inside Docker with CACHE_MOUNT_ARG and --run-lake
     assert 'docker "${docker_args[@]}" "${LEAN_IMAGE_REF}"' in eval_wf
@@ -866,6 +930,10 @@ def test_cross_repo_bot_tournament_runner_real_elo_and_replay(tmp_path: Path) ->
     assert payload["telemetry_trust"] == "runner_metered"
     assert payload["wall_clock_s"] >= 0.0
     assert payload["replay_sha256"] == replay_sha
+    assert payload["eval_mode"] == "full_bracket"
+    assert payload["ranked_eligible"] is True
+    assert payload["tournament_summary"]["eval_mode"] == "full_bracket"
+    assert payload["tournament_summary"]["ranked_eligible"] is True
     assert payload["tournament_summary"]["matches_played"] == 3
     assert payload["tournament_summary"]["epoch_pack_id"] == "E01"
 

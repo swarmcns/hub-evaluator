@@ -95,6 +95,39 @@ jobs:
             exit 1
           fi
 
+      - name: Download Stage 1 evaluation artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cns-hub-eval
+          run-id: ${{ inputs.triggering_run_id }}
+          path: ${{ runner.temp }}/cns-hub-eval
+
+      - name: Reject fast_gate or non-ranked eval artifacts before Stage 2 handoff
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cns-hub-eval" / "cns-hub-eval.json"
+          if not p.is_file():
+              print(f"STAGE2_GATE_ERROR: Missing eval artifact at {p}", file=sys.stderr)
+              sys.exit(1)
+          try:
+              data = json.loads(p.read_text(encoding="utf-8"))
+          except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+              print(f"STAGE2_GATE_ERROR: Invalid eval JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+          if not isinstance(data, dict):
+              print("STAGE2_GATE_ERROR: Eval artifact must be a JSON object", file=sys.stderr)
+              sys.exit(1)
+          if data.get("eval_mode") == "fast_gate":
+              print("STAGE2_GATE_ERROR: Refusing fast_gate smoke artifact in ranked Stage 2 report", file=sys.stderr)
+              sys.exit(1)
+          if data.get("ranked_eligible") is False:
+              print("STAGE2_GATE_ERROR: Refusing ranked_eligible=false artifact in Stage 2 report", file=sys.stderr)
+              sys.exit(1)
+          print(f"stage2_gate_ok=true eval_mode={data.get('eval_mode', 'full_bracket')}")
+          PY
+
       - name: Submit via SHA-pinned actions/cns-hub-report
         id: report
         uses: swarmcns/swarmcns/actions/cns-hub-report@ad82b47f10167b1e0baf15d8fa07ef304b2b8a80 # pinned-main

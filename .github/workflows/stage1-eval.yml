@@ -35,9 +35,14 @@ on:
         required: false
         default: "E01"
         type: string
+      eval_mode:
+        description: "Evaluation mode: fast_gate (lightweight PR push smoke gate) | full_bracket (full ranked evaluation)"
+        required: false
+        default: "full_bracket"
+        type: string
 
 concurrency:
-  group: eval-stage1-${{ github.event.pull_request.number || github.run_id }}
+  group: eval-stage1-${{ inputs.eval_mode }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions: {}
@@ -56,6 +61,7 @@ jobs:
       HUB_URL: ${{ inputs.hub_url }}
       ALLOWED_PRIVATE_ORGS: ${{ inputs.allowed_private_orgs }}
       EPOCH_SEED_PACK: ${{ inputs.epoch_seed_pack }}
+      EVAL_MODE: ${{ inputs.eval_mode }}
       LEAN_IMAGE_REF: ${{ inputs.lean_image_ref }}
       HUB_EVALUATOR_DIR: ${{ github.workspace }}/_hub_evaluator
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -63,6 +69,10 @@ jobs:
       - name: Enforce github-hosted runner and private-org Sim Lab allowlist
         run: |
           set -euo pipefail
+          if [ "${EVAL_MODE}" != "fast_gate" ] && [ "${EVAL_MODE}" != "full_bracket" ]; then
+            echo "ERROR: Invalid eval_mode '${EVAL_MODE}'; expected 'fast_gate' or 'full_bracket'." >&2
+            exit 1
+          fi
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
             echo "ERROR: Ranked Hub evaluation requires github-hosted runners (got '${RUNNER_ENVIRONMENT:-unset}')." >&2
             exit 1
@@ -138,7 +148,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: swarmcns/hub-evaluator
-          ref: abe242a9ce1e20d0cb7c7c4cc744c280985f01e1 # pinned-v1.0.0+
+          ref: 8d5e5f6d75bac83c8f973033e667054fc4f9ac79 # pinned-v1.1.0-runners
           path: _hub_evaluator
           fetch-depth: 1
           sparse-checkout: |
@@ -147,7 +157,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Lean 4 oracle with digest-pinned image and read-only cache mount
-        if: inputs.oracle == 'lean4_kernel'
+        if: inputs.oracle == 'lean4_kernel' && inputs.eval_mode != 'fast_gate'
         run: |
           set -euo pipefail
           if [ -z "${LEAN_IMAGE_REF}" ]; then
@@ -197,22 +207,41 @@ jobs:
             --out /out/cns-hub-eval.json
           cp "${OUT_DIR}/cns-hub-eval.json" "${RUNNER_TEMP}/cns-hub-eval.json"
 
+      - name: Run Lean 4 fast-gate static syntax and lock checks
+        if: inputs.oracle == 'lean4_kernel' && inputs.eval_mode == 'fast_gate'
+        run: |
+          set -euo pipefail
+          fast_gate_args=(
+            --base-dir "${GITHUB_WORKSPACE}"
+            --submission-dir "${GITHUB_WORKSPACE}"
+            --out "${RUNNER_TEMP}/cns-hub-eval.json"
+          )
+          if [ -n "${LEAN_IMAGE_REF}" ]; then
+            fast_gate_args+=(--image-ref "${LEAN_IMAGE_REF}")
+          fi
+          python3 "${HUB_EVALUATOR_DIR}/runners/lean_oracle/run_lean_oracle.py" "${fast_gate_args[@]}"
+
       - name: Run bot tournament engine and emit real Elo + 20s replay
         if: inputs.oracle == 'bot_tournament'
         run: |
           set -euo pipefail
           SEED_PACK_PATH="${HUB_EVALUATOR_DIR}/epoch_seeds/${EPOCH_SEED_PACK}.json"
-          python3 "${HUB_EVALUATOR_DIR}/runners/bot_tournament/run_tournament.py" \
-            --repo-dir "${GITHUB_WORKSPACE}" \
-            --seed-pack "${SEED_PACK_PATH}" \
-            --swarm-id "${SWARM_SLUG}" \
-            --hub-url "${HUB_URL}" \
-            --mode subprocess \
-            --replay-out "${RUNNER_TEMP}/replay.json" \
+          tournament_args=(
+            --repo-dir "${GITHUB_WORKSPACE}"
+            --seed-pack "${SEED_PACK_PATH}"
+            --swarm-id "${SWARM_SLUG}"
+            --hub-url "${HUB_URL}"
+            --mode subprocess
+            --replay-out "${RUNNER_TEMP}/replay.json"
             --out "${RUNNER_TEMP}/cns-hub-eval.json"
+          )
+          if [ "${EVAL_MODE}" = "fast_gate" ]; then
+            tournament_args+=(--fast-gate)
+          fi
+          python3 "${HUB_EVALUATOR_DIR}/runners/bot_tournament/run_tournament.py" "${tournament_args[@]}"
 
       - name: Run challenge evaluator or blind holdout sandbox oracle
-        if: inputs.oracle == 'deterministic_sandbox' || inputs.oracle == 'empirical_repro' || inputs.oracle == 'pairwise_jury' || inputs.oracle == 'oss_catalyst'
+        if: (inputs.oracle == 'deterministic_sandbox' || inputs.oracle == 'empirical_repro' || inputs.oracle == 'pairwise_jury' || inputs.oracle == 'oss_catalyst') && inputs.eval_mode != 'fast_gate'
         run: |
           set -euo pipefail
           SEED_PACK_PATH="${HUB_EVALUATOR_DIR}/epoch_seeds/${EPOCH_SEED_PACK}.json"
@@ -225,6 +254,70 @@ jobs:
             --hub-url "${HUB_URL}" \
             --out "${RUNNER_TEMP}/cns-hub-eval.json"
 
+      - name: Run blind holdout and challenge fast-gate static preflight checks
+        if: (inputs.oracle == 'deterministic_sandbox' || inputs.oracle == 'empirical_repro' || inputs.oracle == 'pairwise_jury' || inputs.oracle == 'oss_catalyst') && inputs.eval_mode == 'fast_gate'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast, json, os, pathlib, sys
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          oracle = os.environ["ORACLE"]
+          hub_url = os.environ["HUB_URL"]
+          findings = []
+          checked_py = 0
+          for subdir in ("src", "evaluator", "holdout", "bots"):
+              target = root / subdir
+              if not target.exists():
+                  continue
+              if target.is_symlink():
+                  findings.append(f"symlinked directory forbidden: {subdir}")
+                  continue
+              for fp in sorted(target.rglob("*.py")):
+                  rel = fp.relative_to(root).as_posix()
+                  if fp.is_symlink():
+                      findings.append(f"symlinked python file forbidden: {rel}")
+                      continue
+                  try:
+                      ast.parse(fp.read_text(encoding="utf-8"), filename=rel)
+                      checked_py += 1
+                  except (SyntaxError, UnicodeDecodeError, ValueError) as exc:
+                      lineno = getattr(exc, "lineno", None)
+                      detail = getattr(exc, "msg", str(exc))
+                      loc = f"{rel}:{lineno}" if lineno is not None else rel
+                      findings.append(f"syntax or decode error in {loc}: {detail}")
+          mapped_oracle = oracle if oracle in ("lean4_kernel", "deterministic_sandbox", "empirical_repro", "oss_catalyst") else "deterministic_sandbox"
+          kind = "pairwise_jury" if oracle == "pairwise_jury" else "github_action"
+          passed = len(findings) == 0
+          payload = {
+              "schema_version": 1,
+              "kind": kind,
+              "verification_oracle": mapped_oracle,
+              "eval_mode": "fast_gate",
+              "ranked_eligible": False,
+              "metric_name": "fast_gate_preflight",
+              "metric_value": 1 if passed else 0,
+              "metric_direction": "pass_fail",
+              "passed": passed,
+              "weight_class": "open",
+              "provisional_window_days": 0,
+              "telemetry_trust": "runner_metered",
+              "approved_base_monotonic": True,
+              "hub_url": hub_url,
+              "evaluator_details": {
+                  "mode": "fast_gate_static_preflight",
+                  "python_files_checked": checked_py,
+                  "findings": findings,
+              },
+          }
+          out_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cns-hub-eval.json"
+          out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          if not passed:
+              for f in findings:
+                  print(f"FAST_GATE_ERROR: {f}", file=sys.stderr)
+              sys.exit(1)
+          print(f"fast_gate_ok=true python_files_checked={checked_py}")
+          PY
+
       - name: Attach PR number metadata to Stage 1 eval artifact
         run: |
           set -euo pipefail
@@ -232,6 +325,12 @@ jobs:
           import json, os, pathlib
           p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "cns-hub-eval.json"
           data = json.loads(p.read_text(encoding="utf-8"))
+          eval_mode = os.environ.get("EVAL_MODE", "full_bracket").strip() or "full_bracket"
+          data["eval_mode"] = eval_mode
+          if eval_mode == "fast_gate":
+              data["ranked_eligible"] = False
+          else:
+              data.setdefault("ranked_eligible", True)
           pr_raw = os.environ.get("PR_NUMBER", "").strip()
           if pr_raw.isdigit() and int(pr_raw) > 0:
               data["pr_number"] = int(pr_raw)
@@ -241,7 +340,7 @@ jobs:
       - name: Upload bounded Stage 1 eval artifact (1-day retention)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cns-hub-eval
+          name: ${{ inputs.eval_mode == 'fast_gate' && 'cns-hub-eval-fast-gate' || 'cns-hub-eval' }}
           path: ${{ runner.temp }}/cns-hub-eval.json
           retention-days: 1
           if-no-files-found: error
@@ -250,7 +349,7 @@ jobs:
         if: inputs.oracle == 'bot_tournament'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cns-hub-replay
+          name: ${{ inputs.eval_mode == 'fast_gate' && 'cns-hub-replay-fast-gate' || 'cns-hub-replay' }}
           path: ${{ runner.temp }}/replay.json
           retention-days: 1
           if-no-files-found: error
