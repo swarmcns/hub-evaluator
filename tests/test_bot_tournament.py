@@ -693,7 +693,7 @@ def test_stratified_ladder_and_swiss_placement() -> None:
 
 
 def test_challenge_hub_manifest_passes_cns_hub_validator() -> None:
-    swarmcns_framework = Path("/Users/nova/swarmcns/framework")
+    swarmcns_framework = Path(os.environ.get("SWARMCNS_DIR") or (REPO_ROOT.parent / "swarmcns")) / "framework"
     if not swarmcns_framework.is_dir():
         pytest.skip("swarmcns framework checkout not present")
     if str(swarmcns_framework) not in sys.path:

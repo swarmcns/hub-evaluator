@@ -40,6 +40,9 @@ MAX_HEAT_BATCH_SIZE: int = 64
 LEAF_DOMAIN_PREFIX: bytes = b"\x00"
 NODE_DOMAIN_PREFIX: bytes = b"\x01"
 VALID_EVAL_MODES: frozenset[str] = frozenset({"fast_gate", "full_bracket"})
+VALID_WEIGHT_CLASSES: frozenset[str] = frozenset(
+    {"open", "efficiency", "local_open_weight", "bot_bracket"}
+)
 
 _SHA1_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -110,6 +113,9 @@ def _require_swarm_slug(value: Any) -> str:
     return norm
 
 
+_MAX_SAFE_INTEGER: int = 9007199254740991  # (1 << 53) - 1, ES2015 Number.MAX_SAFE_INTEGER
+
+
 def _require_finite_metric(value: Any) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BatchHeatError("metric_value must be a finite int or float")
@@ -118,20 +124,84 @@ def _require_finite_metric(value: Any) -> int | float:
             raise BatchHeatError("metric_value must be finite (no NaN/Inf)")
         if value == 0.0:
             return 0
-        if value.is_integer():
+        if value.is_integer() and abs(value) <= _MAX_SAFE_INTEGER:
             return int(value)
     return value
 
 
+def _format_jcs_float(value: float) -> str:
+    """Format a finite IEEE-754 float identically to ES2015 Number::toString (RFC 8785)."""
+    if not math.isfinite(value):
+        raise BatchHeatError("metric_value must be finite (no NaN/Inf)")
+    if value == 0.0:
+        return "0"
+    sign = "-" if value < 0 else ""
+    s = repr(abs(value))
+    if "e" in s or "E" in s:
+        mantissa, exp_str = s.lower().split("e", 1)
+        exp = int(exp_str)
+    else:
+        mantissa = s
+        exp = 0
+
+    if "." in mantissa:
+        int_part, frac_part = mantissa.split(".", 1)
+    else:
+        int_part, frac_part = mantissa, ""
+
+    digits = int_part + frac_part
+    n = exp + len(int_part)
+
+    # Strip leading zeros (adjust decimal position n) and trailing zeros.
+    stripped_lead = digits.lstrip("0")
+    n -= len(digits) - len(stripped_lead)
+    digits = stripped_lead.rstrip("0")
+    if not digits:
+        return "0"
+
+    k = len(digits)
+    if k <= n <= 21:
+        return f"{sign}{digits}{'0' * (n - k)}"
+    if 0 < n <= 21:
+        return f"{sign}{digits[:n]}.{digits[n:]}"
+    if -6 < n <= 0:
+        return f"{sign}0.{'0' * (-n)}{digits}"
+
+    exponent = n - 1
+    exp_sign = "+" if exponent >= 0 else ""
+    if k == 1:
+        return f"{sign}{digits}e{exp_sign}{exponent}"
+    return f"{sign}{digits[0]}.{digits[1:]}e{exp_sign}{exponent}"
+
+
+def _encode_jcs_value(obj: Any) -> str:
+    if obj is None:
+        return "null"
+    if isinstance(obj, bool):
+        return "true" if obj else "false"
+    if isinstance(obj, int):
+        if abs(obj) > _MAX_SAFE_INTEGER:
+            return _format_jcs_float(float(obj))
+        return str(obj)
+    if isinstance(obj, float):
+        return _format_jcs_float(obj)
+    if isinstance(obj, str):
+        return json.dumps(obj, ensure_ascii=True)
+    if isinstance(obj, (list, tuple)):
+        return "[" + ",".join(_encode_jcs_value(item) for item in obj) + "]"
+    if isinstance(obj, Mapping):
+        parts: list[str] = []
+        for k, v in sorted(obj.items(), key=lambda kv: str(kv[0])):
+            if not isinstance(k, str):
+                raise BatchHeatError(f"canonical JSON keys must be strings, got {type(k).__name__}")
+            parts.append(f"{json.dumps(k, ensure_ascii=True)}:{_encode_jcs_value(v)}")
+        return "{" + ",".join(parts) + "}"
+    raise BatchHeatError(f"Unsupported type for canonical JSON: {type(obj).__name__}")
+
+
 def canonical_json_bytes(obj: Any) -> bytes:
-    """Serialize ``obj`` deterministically as compact UTF-8/ASCII JSON bytes."""
-    return json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-        allow_nan=False,
-    ).encode("utf-8")
+    """Serialize ``obj`` deterministically as compact RFC 8785 / ES2015 UTF-8/ASCII JSON bytes."""
+    return _encode_jcs_value(obj).encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -166,7 +236,12 @@ class BatchHeatEntry:
         object.__setattr__(self, "metric_value", _require_finite_metric(self.metric_value))
         if not isinstance(self.passed, bool):
             raise BatchHeatError("passed must be a boolean")
-        object.__setattr__(self, "weight_class", _require_token(self.weight_class, "weight_class", 64))
+        wc = _require_token(self.weight_class, "weight_class", 64)
+        if wc not in VALID_WEIGHT_CLASSES:
+            raise BatchHeatError(
+                f"weight_class must be one of {sorted(VALID_WEIGHT_CLASSES)}, got {wc!r}"
+            )
+        object.__setattr__(self, "weight_class", wc)
         if not isinstance(self.eval_mode, str) or self.eval_mode.strip() not in VALID_EVAL_MODES:
             raise BatchHeatError(
                 f"eval_mode must be one of {sorted(VALID_EVAL_MODES)}, got {self.eval_mode!r}"
