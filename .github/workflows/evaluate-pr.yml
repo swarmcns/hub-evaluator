@@ -217,7 +217,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: swarmcns/hub-evaluator
-          ref: 8d5e5f6d75bac83c8f973033e667054fc4f9ac79 # pinned-v1.1.0-runners
+          ref: 0d745c4d5cf491c334c04ab6648636672804e35c # pinned-v1.2.0-runners
           path: _hub_evaluator
           fetch-depth: 1
           sparse-checkout: |

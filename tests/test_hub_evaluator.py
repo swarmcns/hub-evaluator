@@ -52,7 +52,7 @@ from runners.lean_oracle.run_lean_oracle import (  # noqa: E402
     sha256_file_hex,
 )
 
-SWARMCNS_ROOT = Path("/Users/nova/swarmcns")
+SWARMCNS_ROOT = Path(os.environ.get("SWARMCNS_DIR") or (REPO_ROOT.parent / "swarmcns"))
 HAS_SWARMCNS = SWARMCNS_ROOT.is_dir()
 SAMPLE_IMAGE_DIGEST = (
     "ghcr.io/swarmcns/hub-eval-lean@sha256:" + "a" * 64
@@ -552,8 +552,8 @@ def test_workflows_and_dockerfile_security_lint() -> None:
             run_idx = group.index("github.run_id")
             assert pr_idx < fork_idx < trig_idx < run_idx, f"Bad fallback order in {wf_name}: {group!r}"
 
-    expected_hub_eval_sha = "8d5e5f6d75bac83c8f973033e667054fc4f9ac79"
-    # Verify the pinned commit actually contains --fast-gate in run_tournament.py
+    expected_hub_eval_sha = "0d745c4d5cf491c334c04ab6648636672804e35c"
+    # Verify the pinned commit contains --fast-gate and Wave 3 batch heat runners
     pinned_runner = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "show", f"{expected_hub_eval_sha}:runners/bot_tournament/run_tournament.py"],
         capture_output=True,
@@ -563,12 +563,23 @@ def test_workflows_and_dockerfile_security_lint() -> None:
     assert "--fast-gate" in pinned_runner.stdout, (
         f"Pinned hub-evaluator ref {expected_hub_eval_sha} is missing --fast-gate in run_tournament.py"
     )
+    for runner_file in (
+        "runners/batch_heat/collect_heat.py",
+        "runners/batch_heat/submit_batch.py",
+        "runners/federated_quorum/quorum.py",
+    ):
+        subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "show", f"{expected_hub_eval_sha}:{runner_file}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
     for wf_name in ("stage1-eval.yml", "evaluate-pr.yml"):
         wf_path = wf_dir / wf_name
         wf_text = wf_path.read_text(encoding="utf-8")
         assert re.search(r"^\s*ref:\s*main\b", wf_text, re.MULTILINE) is None, f"Mutable ref: main in {wf_name}"
-        assert f"ref: {expected_hub_eval_sha} # pinned-v1.1.0-runners" in wf_text, (
-            f"Expected v1.1.0-runners SHA pin comment in {wf_name}"
+        assert f"ref: {expected_hub_eval_sha} # pinned-v1.2.0-runners" in wf_text, (
+            f"Expected v1.2.0-runners SHA pin comment in {wf_name}"
         )
         wf_data = yaml.safe_load(wf_text)
         wf_on = wf_data.get("on") or wf_data.get(True)
@@ -1167,3 +1178,81 @@ def test_cross_repo_challenge_eval_dispatcher(tmp_path: Path) -> None:
     assert bad_data["passed"] is False
     assert bad_data["metric_name"] == "cases_passed"
     assert bad_data["metric_value"] == 2
+
+
+def test_batch_heat_workflow_security_and_structure() -> None:
+    """Verify Wave 3 .github/workflows/batch-heat-eval.yml security invariants."""
+    import yaml
+
+    wf_path = REPO_ROOT / ".github" / "workflows" / "batch-heat-eval.yml"
+    assert wf_path.is_file()
+    raw = wf_path.read_text(encoding="utf-8")
+    wf = yaml.safe_load(raw)
+    wf_on = wf.get("on") or wf.get(True)
+
+    # Triggers: workflow_call + schedule + workflow_dispatch
+    assert "workflow_call" in wf_on
+    assert "schedule" in wf_on
+    assert "workflow_dispatch" in wf_on
+    assert "pull_request_target" not in raw
+    assert re.search(r"^\s*ref:\s*main\b", raw, re.MULTILINE) is None
+
+    # Top-level least privilege
+    assert wf["permissions"] == {}
+
+    # Configurable min/max batch size inputs (defaults 16 / 64)
+    wc_inputs = wf_on["workflow_call"]["inputs"]
+    assert wc_inputs["min_batch_size"]["default"] == 16
+    assert wc_inputs["max_batch_size"]["default"] == 64
+
+    # Stage 1 matrix shards strictly zero-secret, bounded concurrency, fail-fast false
+    s1 = wf["jobs"]["stage1_batch_eval"]
+    assert s1["permissions"] == {"contents": "read"}
+    assert s1["strategy"]["max-parallel"] == 4
+    assert s1["strategy"]["fail-fast"] is False
+    assert s1["timeout-minutes"] <= 10
+    s1_txt = json.dumps(s1)
+    assert "hub_staging_key" not in s1_txt
+    assert "id-token" not in json.dumps(s1["permissions"])
+    assert "github-hosted" in s1_txt
+    assert "full_bracket" in s1_txt
+    assert "refs/pull/{pr_num}/head" in s1_txt
+    assert "FETCH_HEAD" in s1_txt
+    assert "PROTECTED_PREFIXES" in s1_txt
+    assert "100644" in s1_txt
+    assert "--pr-author-id" in s1_txt
+    assert "/base:ro" in s1_txt
+    assert "--base-dir" in s1_txt
+    assert "lean-packages-ro" in s1_txt
+    assert "check=False" in s1_txt
+    assert "EPOCH_RE" in s1_txt
+    assert raw.count("ref: 0d745c4d5cf491c334c04ab6648636672804e35c # pinned-v1.2.0-runners") == 2
+
+    # Planner discovers open PRs on schedule and validates submission_id / epoch / oracle
+    plan_txt = json.dumps(wf["jobs"]["plan_shards"])
+    assert "_discover_open_prs" in plan_txt
+    assert "SUB_ID_RE" in plan_txt
+    assert "VALID_WEIGHT_CLASSES" in plan_txt
+    assert "EPOCH_RE" in plan_txt
+    assert "_safe_gh_output" in plan_txt
+
+    # Stage 2 aggregation & attestation job binds Sigstore provenance to manifest_sha256
+    s2 = wf["jobs"]["aggregate_and_attest"]
+    assert s2["permissions"] == {
+        "contents": "read",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    assert s2["timeout-minutes"] <= 10
+    s2_txt = json.dumps(s2)
+    assert "github-hosted" in s2_txt
+    assert "runners/batch_heat/collect_heat.py" in s2_txt
+    assert "runners/batch_heat/submit_batch.py" in s2_txt
+    assert "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" in s2_txt
+    assert "subject-digest" in s2_txt
+    assert "sha256:${{ steps.collect.outputs.manifest_sha256 }}" in s2_txt
+    assert "hub_staging_key" in s2_txt
+    attest_step = next(
+        st for st in s2["steps"] if "attest-build-provenance" in str(st.get("uses", ""))
+    )
+    assert attest_step.get("if") == "inputs.dry_run != true"
