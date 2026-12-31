@@ -931,3 +931,67 @@ def test_malformed_endpoint_numeric_fields_fail_per_item_without_crashing_burst(
     assert statuses[:-1] == ["invalid_endpoint_json"] * (len(responses) - 1)
     assert statuses[-1] == "ok"
     _assert_zero_cred_invariants(sc)
+
+
+def test_project_stage2_micro_swarm_telemetry_contract_and_guards() -> None:
+    from runners.micro_swarm_judge import project_stage2_micro_swarm_telemetry
+
+    # Dry-run scorecards must fail closed (never overwrite live Stage-2 telemetry)
+    dry = run_micro_swarm_judge(
+        primitive="rubric_judge",
+        items=_sample_duel_items(2),
+        execute=False,
+    )
+    with pytest.raises(MicroSwarmJudgeError) as exc_dry:
+        project_stage2_micro_swarm_telemetry(dry)
+    assert exc_dry.value.code == "telemetry_requires_passing_execute"
+
+    # Passing executed scorecard projects strictly allowlisted Hub v1.3 fields
+    def _ok_judge(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "text": json.dumps(
+                {
+                    "score": 8.5,
+                    "verdict": "accept",
+                    "criteria_met": ["tests_pass"],
+                    "rationale": "Advisory check passed.",
+                }
+            ),
+            "model": "qwen2.5-7b-instruct",
+            "replica_id": kwargs["replica_id"],
+            "input_tokens": 400,
+            "output_tokens": 60,
+            "cache_read_tokens": 300,
+            "cost_usd": 0.0,
+        }
+
+    executed = run_micro_swarm_judge(
+        primitive="rubric_judge",
+        items=_sample_duel_items(2),
+        replicas=["rep-a", "rep-b"],
+        execute=True,
+        judge_callable=_ok_judge,
+    )
+    assert executed["ok"] is True
+    tel = project_stage2_micro_swarm_telemetry(executed, updated_at_ms=1767132000000)
+    assert set(tel.keys()) == {
+        "primitive",
+        "prefix_cache_hit_pct",
+        "affinity_stickiness_pct",
+        "prompt_tokens_saved",
+        "failover_count",
+        "burst_runs",
+        "advisory_only",
+        "updated_at",
+    }
+    assert tel["primitive"] == "rubric_judge"
+    assert tel["prefix_cache_hit_pct"] == 75.0
+    assert tel["affinity_stickiness_pct"] == 100.0
+    assert tel["prompt_tokens_saved"] == 600
+    assert tel["failover_count"] == 0
+    assert tel["burst_runs"] == 1
+    assert tel["advisory_only"] is True
+    assert tel["updated_at"] == 1767132000000
+    for forbidden in FORBIDDEN_CRED_KEYS:
+        assert forbidden not in tel

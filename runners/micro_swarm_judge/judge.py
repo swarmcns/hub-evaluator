@@ -2287,6 +2287,72 @@ def run_micro_swarm_judge(
 
 
 # ---------------------------------------------------------------------------
+# Opt-In Stage-2 Advisory Telemetry Projection (Hub v1.3 Contract, 0 Cred)
+# ---------------------------------------------------------------------------
+
+
+def project_stage2_micro_swarm_telemetry(
+    scorecard: Mapping[str, Any],
+    *,
+    updated_at_ms: int | None = None,
+) -> dict[str, Any]:
+    """Project an executed advisory scorecard into Hub v1.3 ``micro_swarm_telemetry`` JSON.
+
+    Strictly allowlists only the 8 numeric/enum telemetry fields expected by
+    ``swarmcns-hub/src/lib/microSwarmMeta.ts`` (zero Cred fields, zero raw LLM
+    text, zero PII). Refuses dry-run, denied, or non-advisory scorecards
+    fail-closed so unexecuted runs cannot overwrite Stage-2 telemetry.
+    """
+    if not isinstance(scorecard, Mapping):
+        raise MicroSwarmJudgeError("Scorecard must be a mapping", code="invalid_telemetry_source")
+    if scorecard.get("advisory_only") is not True or scorecard.get("cred_mint_eligible") is not False:
+        raise MicroSwarmJudgeError(
+            "Stage-2 telemetry requires an advisory-only, zero-Cred scorecard",
+            code="non_advisory_scorecard",
+        )
+    if scorecard.get("mode") != "execute" or scorecard.get("ok") is not True:
+        raise MicroSwarmJudgeError(
+            "Stage-2 telemetry may only be emitted from a passing executed burst",
+            code="telemetry_requires_passing_execute",
+        )
+    raw_tel = scorecard.get("telemetry")
+    if not isinstance(raw_tel, Mapping):
+        raise MicroSwarmJudgeError("Scorecard missing telemetry object", code="missing_telemetry")
+
+    prim = str(raw_tel.get("primitive") or scorecard.get("primitive") or "").strip()
+    if prim not in PRIMITIVE_NAMES:
+        raise MicroSwarmJudgeError(f"Unsupported telemetry primitive {prim!r}", code="invalid_primitive")
+
+    def _pct(val: Any, name: str) -> float:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+            raise MicroSwarmJudgeError(f"Invalid percentage {name}", code="invalid_telemetry")
+        f = float(val)
+        if f < 0.0 or f > 100.0:
+            raise MicroSwarmJudgeError(f"{name} out of range 0..100", code="invalid_telemetry")
+        return round(f, 2)
+
+    def _non_neg_int(val: Any, name: str) -> int:
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise MicroSwarmJudgeError(f"{name} must be a non-negative int", code="invalid_telemetry")
+        return val
+
+    projected: dict[str, Any] = {
+        "primitive": prim,
+        "prefix_cache_hit_pct": _pct(raw_tel.get("prefix_cache_hit_pct", 0.0), "prefix_cache_hit_pct"),
+        "affinity_stickiness_pct": _pct(
+            raw_tel.get("affinity_stickiness_pct", 0.0), "affinity_stickiness_pct"
+        ),
+        "prompt_tokens_saved": _non_neg_int(raw_tel.get("prompt_tokens_saved", 0), "prompt_tokens_saved"),
+        "failover_count": _non_neg_int(raw_tel.get("failover_count", 0), "failover_count"),
+        "burst_runs": _non_neg_int(raw_tel.get("burst_runs", 1), "burst_runs"),
+        "advisory_only": True,
+    }
+    if updated_at_ms is not None:
+        projected["updated_at"] = _non_neg_int(updated_at_ms, "updated_at")
+    return projected
+
+
+# ---------------------------------------------------------------------------
 # CLI Entry Point (Defaults to $0 Dry-Run)
 # ---------------------------------------------------------------------------
 
@@ -2310,6 +2376,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--out",
         required=True,
         help="Destination JSON path for the advisory scorecard.",
+    )
+    parser.add_argument(
+        "--emit-telemetry-out",
+        default=None,
+        help="Optional output path for Stage-2 Hub v1.3 micro_swarm_telemetry JSON (executed passing runs only).",
     )
     parser.add_argument(
         "--system-prefix",
@@ -2427,6 +2498,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(scorecard, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+
+    if args.emit_telemetry_out:
+        try:
+            tel_payload = project_stage2_micro_swarm_telemetry(scorecard)
+        except MicroSwarmJudgeError as exc:
+            print(f"error [{exc.code}]: {exc}", file=sys.stderr)
+            return 2
+        tel_path = Path(args.emit_telemetry_out)
+        tel_path.parent.mkdir(parents=True, exist_ok=True)
+        tel_path.write_text(
+            json.dumps(tel_payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     return 0 if scorecard.get("ok") else 1
 
 
