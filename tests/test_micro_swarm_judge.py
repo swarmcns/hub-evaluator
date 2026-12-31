@@ -934,7 +934,10 @@ def test_malformed_endpoint_numeric_fields_fail_per_item_without_crashing_burst(
 
 
 def test_project_stage2_micro_swarm_telemetry_contract_and_guards() -> None:
-    from runners.micro_swarm_judge import project_stage2_micro_swarm_telemetry
+    from runners.micro_swarm_judge import (
+        FORBIDDEN_CRED_KEYS,
+        project_stage2_micro_swarm_telemetry,
+    )
 
     # Dry-run scorecards must fail closed (never overwrite live Stage-2 telemetry)
     dry = run_micro_swarm_judge(
@@ -993,5 +996,5 @@ def test_project_stage2_micro_swarm_telemetry_contract_and_guards() -> None:
     assert tel["burst_runs"] == 1
     assert tel["advisory_only"] is True
     assert tel["updated_at"] == 1767132000000
-    for forbidden in FORBIDDEN_CRED_KEYS:
+    for forbidden in FORBIDDEN_CRED_KEYS - {"advisory_only"}:
         assert forbidden not in tel
